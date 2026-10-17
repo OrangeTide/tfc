@@ -357,6 +357,12 @@ M: TCIRC .sarea DUP .CR SWAP .CR * ;          \ override
 "obj-override" . 5 TCIRC NEW DUP .sarea SWAP DROP 25 ?=
 "obj-virtual" . 5 TCIRC NEW DUP .scaled SWAP DROP 50 ?=
 
+\ COPY is independent of the original; FREE reclaims a block that NEW reuses.
+\ copy.PX=9, orig.PX=3 encoded as 93 proves the copy did not alias the original.
+"obj-copy" . TPOINT NEW 3 OVER .PX! DUP COPY 9 OVER .PX! .PX SWAP .PX SWAP 10 * + 93 ?=
+"obj-copy-str" . TPERSON NEW "Ada" OVER .PNAME! DUP COPY "Bob" OVER .PNAME! .PNAME DROP .PNAME "Ada" ?=
+"obj-free" . TPOINT NEW 5 OVER .PX! FREE TPOINT NEW DUP .PX SWAP FREE 0 ?=
+
 \ --- Metacompiler stack-effect checking ---
 \ A ( in -- out ) comment turns on compile-time depth checking; the body must
 \ match the declared effect and every branch/loop must stay balanced.

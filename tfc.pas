@@ -182,6 +182,12 @@ type
     Entries: array of TMethodEntry;
   end;
 
+  (* A reclaimed run of object-store cells, reusable by a same-size allocation. *)
+  TObjFreeBlock = record
+    Base: Integer;
+    Size: Integer;
+  end;
+
 const
   HEADER_SIZE = SizeOf(TBlockHeader);
 
@@ -275,6 +281,7 @@ var
   (* Object system state. *)
   ObjStore: array[0..OBJ_STORE_SIZE - 1] of TForthValue;  (* value-cell heap *)
   ObjStorePtr: Integer = 0;
+  ObjFreeList: array of TObjFreeBlock;  (* reclaimed blocks, reused by size *)
   ObjTypes: array of TObjTypeDesc;    (* type id = index *)
   Selectors: array of TSelector;      (* method-name registry *)
   CurObjType: Integer = -1;           (* type being defined by OBJECT..END-OBJECT *)
@@ -2855,6 +2862,25 @@ begin
   CurObjType := -1;
 end;
 
+(* Allocate a run of `slots` cells, reusing a reclaimed block of the same size
+   if one is on the free list, otherwise extending the store. *)
+function AllocObjBlock(slots: Integer): Integer;
+var
+  i: Integer;
+begin
+  for i := 0 to High(ObjFreeList) do
+    if ObjFreeList[i].Size = slots then
+    begin
+      Result := ObjFreeList[i].Base;
+      ObjFreeList[i] := ObjFreeList[High(ObjFreeList)];
+      SetLength(ObjFreeList, Length(ObjFreeList) - 1);
+      Exit;
+    end;
+  if ObjStorePtr + slots > OBJ_STORE_SIZE then raise Exception.Create('object store full');
+  Result := ObjStorePtr;
+  Inc(ObjStorePtr, slots);
+end;
+
 (* NEW ( typeid -- obj ) allocate a zeroed instance in the object store.  If the
    type (or an ancestor) defines an .init method, run it as ( args ... obj -- obj )
    so a constructor can take arguments from below the new object. *)
@@ -2869,10 +2895,8 @@ begin
   tid := v.IntVal;
   if (tid < 0) or (tid > High(ObjTypes)) then raise Exception.Create('NEW: unknown type');
   slots := ObjTypes[tid].SlotCount;
-  if ObjStorePtr + slots > OBJ_STORE_SIZE then raise Exception.Create('object store full');
-  base := ObjStorePtr;
+  base := AllocObjBlock(slots);
   for i := 0 to slots - 1 do ObjStore[base + i] := MakeInt(0);
-  Inc(ObjStorePtr, slots);
   PushD(MakeObject(tid, base));
 
   sidx := FindSelectorIndex('.INIT');
@@ -2881,6 +2905,29 @@ begin
     impl := FindMethod(sidx, tid);
     if impl <> nil then RunMethodImpl(impl);
   end;
+end;
+
+(* COPY ( obj -- obj2 ) make a fresh instance of the same type and clone each
+   slot into it.  One level deep: string fields are copied, but a field holding
+   another object is copied by handle (the two instances then share it). *)
+procedure OpCopy;
+var
+  v: TForthValue;
+  tid, base, newBase, i, slots: Integer;
+begin
+  v := PopD;
+  if v.VType <> ftObject then
+  begin
+    FreeValue(v);
+    raise Exception.Create('COPY requires an object');
+  end;
+  tid := v.ObjType;
+  base := v.ObjIndex;
+  slots := ObjTypes[tid].SlotCount;
+  newBase := AllocObjBlock(slots);
+  for i := 0 to slots - 1 do
+    ObjStore[newBase + i] := CloneValue(ObjStore[base + i]);
+  PushD(MakeObject(tid, newBase));
 end;
 
 (* SEALED <TYPE> ( -- ) forbid further method attachment to a type. *)
@@ -3026,13 +3073,36 @@ begin
   PushD(MakeDataAddr(FoundAddr));
 end;
 
-procedure OpFree; (* FREE ( addr -- ) *)
+procedure OpFree; (* FREE ( addr -- )  or  ( obj -- ) *)
 var
   vAddr: TForthValue;
   PayloadAddr, HeaderAddr: Integer;
   Header: PBlockHeader;
+  slots, base, i, n: Integer;
 begin
   vAddr := PopD;
+
+  (* An object: free its slots (releasing any string values) and return the
+     block to the object free list for reuse.  Manual lifetime, so freeing an
+     object leaves any remaining handles to it dangling. *)
+  if vAddr.VType = ftObject then
+  begin
+    if (vAddr.ObjType < 0) or (vAddr.ObjType > High(ObjTypes)) then
+      raise Exception.Create('FREE: invalid object');
+    slots := ObjTypes[vAddr.ObjType].SlotCount;
+    base := vAddr.ObjIndex;
+    for i := 0 to slots - 1 do
+    begin
+      FreeValue(ObjStore[base + i]);
+      ObjStore[base + i] := MakeInt(0);
+    end;
+    n := Length(ObjFreeList);
+    SetLength(ObjFreeList, n + 1);
+    ObjFreeList[n].Base := base;
+    ObjFreeList[n].Size := slots;
+    Exit;
+  end;
+
   if vAddr.VType <> ftDataAddr then
   begin
     FreeValue(vAddr);
@@ -4485,6 +4555,7 @@ begin
   AddWord('NEW', @OpNew);
   AddWord('M:', @OpMethodDef);
   AddWord('SEALED', @OpSealed);
+  AddWord('COPY', @OpCopy);
 
   (* Free-List Heap Allocator *)
   AddWord('ALLOC', @OpAlloc);
