@@ -291,6 +291,8 @@ var
   pLoop: PWord = nil;
   pExit: PWord = nil;
   pCatchSuccess: PWord = nil;
+  pRunImm: PWord = nil;    (* POSTPONE of an immediate word: run its semantics *)
+  pCompWord: PWord = nil;  (* POSTPONE of a plain word: compile a call to it *)
 
 (* --- Memory Management Helpers --- *)
 
@@ -1523,11 +1525,15 @@ begin
   State := 0;
 end;
 
+(* Control-flow marks live on the data stack, which is free during compilation.
+   This lets CASE/OF/ENDOF (immediate colon words) run IF/ELSE/THEN semantics
+   via POSTPONE: their marks must survive the colon word's own return, and the
+   return stack is in use by the engine for that. *)
 procedure OpIf;
 begin
   if State <> 1 then raise Exception.Create('IF only allowed in compilation mode');
   CompileBuffer[CompilePtr] := p0Branch; Inc(CompilePtr);
-  PushR(MakeInt(CompilePtr));   (* remember the target cell to patch *)
+  PushD(MakeInt(CompilePtr));   (* remember the target cell to patch *)
   EmitBranchTarget(0);          (* placeholder, resolved by ELSE/THEN *)
 end;
 
@@ -1538,8 +1544,8 @@ var
 begin
   if State <> 1 then raise Exception.Create('ELSE only allowed in compilation mode');
   CompileBuffer[CompilePtr] := pBranch; Inc(CompilePtr);
-  v := PopR; IfCell := v.IntVal;
-  PushR(MakeInt(CompilePtr));   (* the ELSE branch cell, patched by THEN *)
+  v := PopD; IfCell := v.IntVal;
+  PushD(MakeInt(CompilePtr));   (* the ELSE branch cell, patched by THEN *)
   EmitBranchTarget(0);
   (* IF's false branch lands at the start of the ELSE part *)
   CompileBuffer[IfCell] := PWord(PtrInt(CompilePtr));
@@ -1550,8 +1556,86 @@ var
   v: TForthValue;
 begin
   if State <> 1 then raise Exception.Create('THEN only allowed in compilation mode');
-  v := PopR;
+  v := PopD;
   CompileBuffer[v.IntVal] := PWord(PtrInt(CompilePtr));
+end;
+
+(* BEGIN ... WHILE ... REPEAT: a pre-test loop.  Marks live on the data stack,
+   like IF/ELSE/THEN. *)
+procedure OpBegin;
+begin
+  if State <> 1 then raise Exception.Create('BEGIN only allowed in compilation mode');
+  PushD(MakeInt(CompilePtr));   (* loop top *)
+end;
+
+procedure OpWhile;
+begin
+  if State <> 1 then raise Exception.Create('WHILE only allowed in compilation mode');
+  CompileBuffer[CompilePtr] := p0Branch; Inc(CompilePtr);
+  PushD(MakeInt(CompilePtr));   (* forward ref to the loop exit, kept above top *)
+  EmitBranchTarget(0);
+end;
+
+procedure OpRepeat;
+var
+  fref, top: Integer;
+begin
+  if State <> 1 then raise Exception.Create('REPEAT only allowed in compilation mode');
+  CompileBuffer[CompilePtr] := pBranch; Inc(CompilePtr);
+  fref := PopD.IntVal;          (* WHILE's exit cell *)
+  top := PopD.IntVal;           (* BEGIN's loop top *)
+  EmitBranchTarget(top);        (* branch back to the top *)
+  CompileBuffer[fref] := PWord(PtrInt(CompilePtr)); (* WHILE exits to here *)
+end;
+
+(* IMMEDIATE: mark the most recently defined word so it runs during
+   compilation rather than being compiled as a call. *)
+procedure OpImmediate;
+begin
+  if CurrentWordList^.Head <> nil then
+    CurrentWordList^.Head^.IsImmediate := True;
+end;
+
+(* (RUN-IMM): the compiled behaviour of POSTPONE for an immediate word.  The
+   next cell holds the target word; run its compilation semantics now. *)
+procedure OpRunImm;
+var
+  tw: PWord;
+begin
+  tw := PWord(IP^); Inc(IP);
+  W := tw;
+  tw^.Code();
+end;
+
+(* (COMP-WORD): the compiled behaviour of POSTPONE for a plain word.  The next
+   cell holds the target word; append a call to it to the current definition. *)
+procedure OpCompWord;
+var
+  tw: PWord;
+begin
+  tw := PWord(IP^); Inc(IP);
+  CompileBuffer[CompilePtr] := tw; Inc(CompilePtr);
+end;
+
+(* POSTPONE <name>: defer <name>'s compilation.  For an immediate word, emit
+   (RUN-IMM) + the word so its semantics run when the enclosing word executes;
+   for a plain word, emit (COMP-WORD) + the word so a call is compiled then. *)
+procedure OpPostpone;
+var
+  nm: ShortString;
+  w: PWord;
+begin
+  if State <> 1 then raise Exception.Create('POSTPONE only allowed in compilation mode');
+  nm := NextRawToken;
+  if nm = '' then raise Exception.Create('POSTPONE requires a word name');
+  w := FindWord(nm);
+  if w = nil then raise Exception.Create('POSTPONE: unknown word ' + nm);
+  if w^.IsImmediate then
+    CompileBuffer[CompilePtr] := pRunImm
+  else
+    CompileBuffer[CompilePtr] := pCompWord;
+  Inc(CompilePtr);
+  CompileBuffer[CompilePtr] := w; Inc(CompilePtr);
 end;
 
 procedure OpCompDo;
@@ -3498,6 +3582,8 @@ begin
   pDo           := AddWord('(DO)', @OpDo);
   pLoop         := AddWord('(LOOP)', @OpLoop);
   pCatchSuccess := AddWord('(CATCH-SUCCESS)', @OpCatchSuccess);
+  pRunImm       := AddWord('(RUN-IMM)', @OpRunImm);
+  pCompWord     := AddWord('(COMP-WORD)', @OpCompWord);
 
   (* Stack Shuffling *)
   AddWord('DROP', @OpDrop);
@@ -3583,6 +3669,11 @@ begin
   AddWord('LOOP', @OpCompLoop, True);
   AddWord('I', @OpI);
   AddWord('J', @OpJ);
+  AddWord('BEGIN', @OpBegin, True);
+  AddWord('WHILE', @OpWhile, True);
+  AddWord('REPEAT', @OpRepeat, True);
+  AddWord('IMMEDIATE', @OpImmediate);
+  AddWord('POSTPONE', @OpPostpone, True);
 
   (* Comments *)
   AddWord('\', @OpLineComment, True);
@@ -3696,8 +3787,15 @@ begin
     begin
       if w^.IsImmediate then
       begin
-        W := w;
-        w^.Code();
+        (* Run immediate words through the engine so immediate colon words
+           (CASE/OF/ENDOF/ENDCASE) execute their bodies, not just their header.
+           Save and restore IP so a word that reenters here is not corrupted. *)
+        SavedOuterIP := IP;
+        SingleCode[0] := w;
+        SingleCode[1] := nil;
+        IP := @SingleCode[0];
+        ExecuteEngine;
+        IP := SavedOuterIP;
       end
       else
       begin
@@ -3816,7 +3914,7 @@ end;
    depending on an external file.  New convenience words belong here, not in a
    new Pascal Op procedure. *)
 const
-  PRELUDE: array[1..16] of ShortString = (
+  PRELUDE: array[1..20] of ShortString = (
     ': NIP SWAP DROP ;',          (* ( a b -- b ) *)
     ': TUCK SWAP OVER ;',         (* ( a b -- b a b ) *)
     ': 2DROP DROP DROP ;',        (* ( a b -- ) *)
@@ -3832,7 +3930,15 @@ const
     ': <> = 0= ;',                (* ( a b -- flag ) *)
     ': <= > 0= ;',
     ': >= < 0= ;',
-    ': ?DUP DUP IF DUP THEN ;'    (* ( n -- n n | 0 ) duplicate if non-zero *)
+    ': ?DUP DUP IF DUP THEN ;',   (* ( n -- n n | 0 ) duplicate if non-zero *)
+    (* CASE / OF / ENDOF / ENDCASE, the classic high-level definition built on
+       POSTPONE.  CASE pushes a 0 sentinel; each OF compiles a test that drops
+       the selector and runs the clause on a match; ENDCASE resolves every
+       clause's forward branch with a THEN. *)
+    ': CASE 0 ; IMMEDIATE',
+    ': OF POSTPONE OVER POSTPONE = POSTPONE IF POSTPONE DROP ; IMMEDIATE',
+    ': ENDOF POSTPONE ELSE ; IMMEDIATE',
+    ': ENDCASE POSTPONE DROP BEGIN ?DUP WHILE POSTPONE THEN REPEAT ; IMMEDIATE'
   );
 
 procedure LoadPrelude;

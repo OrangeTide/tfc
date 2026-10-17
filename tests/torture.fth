@@ -259,6 +259,17 @@ TSEE CUBE
 "pre-qdup-0" . 0 ?DUP 0 ?=
 "pre-qdup-n" . 7 ?DUP + 14 ?=
 
+\ --- CASE and BEGIN/WHILE/REPEAT (prelude, built on IMMEDIATE/POSTPONE) ---
+\ CLASSIFY maps 1->10, 2->20, anything else->99. The default keeps the
+\ selector on top so ENDCASE drops it and leaves the result.
+: CLASSIFY CASE 1 OF 10 ENDOF 2 OF 20 ENDOF 99 SWAP ENDCASE ;
+"case-1" . 1 CLASSIFY 10 ?=
+"case-2" . 2 CLASSIFY 20 ?=
+"case-def" . 5 CLASSIFY 99 ?=
+\ Count down to 1 with a pre-test loop, summing visited values (5+4+3+2+1=15).
+: WRSUM 0 SWAP BEGIN DUP WHILE DUP >R + R> 1 - REPEAT DROP ;
+"while-sum" . 5 WRSUM 15 ?=
+
 \ --- Metacompiler stack-effect checking ---
 \ A ( in -- out ) comment turns on compile-time depth checking; the body must
 \ match the declared effect and every branch/loop must stay balanced.
