@@ -1,0 +1,3 @@
+# Typed Forth Calculator (or Computer)
+
+A typed FORTH-like written in Pascal.

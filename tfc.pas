@@ -1,0 +1,1455 @@
+program TypedForthCalculator;
+
+{$H-} // Ensure shortstring standard compatibility
+
+uses
+  SysUtils, Math;
+
+type
+  TForthType = (ftInteger, ftReal, ftString, ftCodeAddr, ftDataAddr);
+  PShortString = ^ShortString;
+
+  // Typed variant record for stack elements
+  TForthValue = record
+    case VType: TForthType of
+      ftInteger:  (IntVal: Integer);
+      ftReal:     (RealVal: Real);
+      ftString:   (StrPtr: PShortString);
+      ftCodeAddr: (CodeAddr: Pointer);
+      ftDataAddr: (DataAddr: Integer);
+  end;
+  PForthValue = ^TForthValue;
+
+  PWord = ^TWord;
+  PPWord = ^PWord;
+  TWordProc = procedure;
+
+  // Linked list dictionary structure
+  TWord = record
+    Name: ShortString;
+    Prev: PWord;
+    Code: TWordProc;
+    Param: Pointer;       // Pointer to compiled array of PWord (for colon words)
+    IsImmediate: Boolean;
+  end;
+
+  PWordList = ^TWordList;
+  TWordList = record
+    Head: PWord;
+    Name: ShortString;
+  end;
+
+const
+  MAX_STACK = 1024;
+  HEAP_SIZE = 65536;
+  MAX_COMPILE_BUF = 1024;
+  MAX_ORDER = 16;
+  CATCH_MARKER = $43415443; // Magic Marker 'CATC'
+
+var
+  // Dual Stacks
+  DStack: array[1..MAX_STACK] of TForthValue;
+  DSP: Integer = 0;
+
+  RStack: array[1..MAX_STACK] of TForthValue;
+  RSP: Integer = 0;
+
+  // Direct Threading Registers
+  IP: PPWord = nil;
+  W: PWord = nil;
+  EngineRunning: Boolean = False;
+
+  // Dictionary & Vocabularies
+  ForthWordList: PWordList = nil;
+  CurrentWordList: PWordList = nil;
+  SearchOrder: array[1..MAX_ORDER] of PWordList;
+  SearchOrderCount: Integer = 0;
+
+  // Heap Memory
+  Heap: array[0..HEAP_SIZE - 1] of Byte;
+  HeapPtr: Integer = 0;
+
+  // Compiler State
+  State: Integer = 0; // 0 = Interpret, 1 = Compile
+  CompileBuffer: array[0..MAX_COMPILE_BUF - 1] of PWord;
+  CompilePtr: Integer = 0;
+  CompilingWordName: ShortString = '';
+
+  // Internal Primitives
+  pLit: PWord = nil;
+  pBranch: PWord = nil;
+  p0Branch: PWord = nil;
+  pDo: PWord = nil;
+  pLoop: PWord = nil;
+  pExit: PWord = nil;
+  pDoCol: PWord = nil;
+  pCatchSuccess: PWord = nil;
+
+// --- Memory Management Helpers ---
+
+procedure FreeValue(var v: TForthValue);
+begin
+  if (v.VType = ftString) and (v.StrPtr <> nil) then
+  begin
+    Dispose(v.StrPtr);
+    v.StrPtr := nil;
+  end;
+end;
+
+function CloneValue(const v: TForthValue): TForthValue;
+begin
+  Result := v;
+  if (v.VType = ftString) and (v.StrPtr <> nil) then
+  begin
+    New(Result.StrPtr);
+    Result.StrPtr^ := v.StrPtr^;
+  end;
+end;
+
+function MakeInt(val: Integer): TForthValue;
+begin
+  Result.VType := ftInteger;
+  Result.IntVal := val;
+end;
+
+function MakeReal(val: Real): TForthValue;
+begin
+  Result.VType := ftReal;
+  Result.RealVal := val;
+end;
+
+function MakeString(const s: ShortString): TForthValue;
+begin
+  Result.VType := ftString;
+  New(Result.StrPtr);
+  Result.StrPtr^ := s;
+end;
+
+function MakeCodeAddr(p: Pointer): TForthValue;
+begin
+  Result.VType := ftCodeAddr;
+  Result.CodeAddr := p;
+end;
+
+function MakeDataAddr(addr: Integer): TForthValue;
+begin
+  Result.VType := ftDataAddr;
+  Result.DataAddr := addr;
+end;
+
+// --- Stack Operations ---
+
+procedure PushD(v: TForthValue);
+begin
+  if DSP >= MAX_STACK then raise Exception.Create('Data Stack Overflow');
+  Inc(DSP);
+  DStack[DSP] := v;
+end;
+
+function PopD: TForthValue;
+begin
+  if DSP <= 0 then raise Exception.Create('Data Stack Underflow');
+  Result := DStack[DSP];
+  Dec(DSP);
+end;
+
+procedure PushR(v: TForthValue);
+begin
+  if RSP >= MAX_STACK then raise Exception.Create('Return Stack Overflow');
+  Inc(RSP);
+  RStack[RSP] := v;
+end;
+
+function PopR: TForthValue;
+begin
+  if RSP <= 0 then raise Exception.Create('Return Stack Underflow');
+  Result := RStack[RSP];
+  Dec(RSP);
+end;
+
+// --- Wordlist & Search Order Helpers ---
+
+function CreateWordList(const Name: ShortString): PWordList;
+begin
+  New(Result);
+  Result^.Head := nil;
+  Result^.Name := Name;
+end;
+
+function FindWord(Name: ShortString): PWord;
+var
+  i: Integer;
+  curr: PWord;
+begin
+  Name := UpperCase(Name);
+  for i := 1 to SearchOrderCount do
+  begin
+    if SearchOrder[i] <> nil then
+    begin
+      curr := SearchOrder[i]^.Head;
+      while curr <> nil do
+      begin
+        if curr^.Name = Name then Exit(curr);
+        curr := curr^.Prev;
+      end;
+    end;
+  end;
+  Result := nil;
+end;
+
+function AddWord(Name: ShortString; Code: TWordProc; IsImm: Boolean = False): PWord;
+var
+  w: PWord;
+begin
+  New(w);
+  w^.Name := UpperCase(Name);
+  w^.Code := Code;
+  w^.Param := nil;
+  w^.IsImmediate := IsImm;
+  w^.Prev := CurrentWordList^.Head;
+  CurrentWordList^.Head := w;
+  Result := w;
+end;
+
+// --- Direct Threading Engine ---
+
+procedure ExecuteEngine;
+var
+  SavedIP: PPWord;
+  SavedRunning: Boolean;
+begin
+  SavedIP := IP;
+  SavedRunning := EngineRunning;
+  EngineRunning := True;
+
+  while EngineRunning and (IP <> nil) and (IP^ <> nil) do
+  begin
+    W := IP^;
+    Inc(IP);
+    W^.Code();
+  end;
+
+  EngineRunning := SavedRunning;
+  IP := SavedIP;
+end;
+
+procedure OpDoCol;
+begin
+  PushR(MakeCodeAddr(IP));
+  IP := PPWord(W^.Param);
+end;
+
+procedure OpExit;
+var
+  v: TForthValue;
+begin
+  if RSP > 0 then
+  begin
+    v := PopR;
+    IP := PPWord(v.CodeAddr);
+  end
+  else
+  begin
+    IP := nil;
+    EngineRunning := False;
+  end;
+end;
+
+procedure OpLit;
+var
+  ValPtr: PForthValue;
+begin
+  ValPtr := PForthValue(IP^);
+  Inc(IP);
+  PushD(CloneValue(ValPtr^));
+end;
+
+procedure OpBranch;
+begin
+  IP := PPWord(IP^);
+end;
+
+procedure Op0Branch;
+var
+  v: TForthValue;
+  Target: PPWord;
+  IsFalse: Boolean;
+begin
+  Target := PPWord(IP^);
+  Inc(IP);
+  v := PopD;
+  IsFalse := False;
+  case v.VType of
+    ftInteger: IsFalse := (v.IntVal = 0);
+    ftReal:    IsFalse := (v.RealVal = 0.0);
+    ftString:  IsFalse := (v.StrPtr = nil) or (v.StrPtr^ = '');
+    ftCodeAddr:IsFalse := (v.CodeAddr = nil);
+    ftDataAddr:IsFalse := (v.DataAddr = 0);
+  end;
+  FreeValue(v);
+
+  if IsFalse then
+    IP := Target;
+end;
+
+// --- Runtime Loop Control ---
+
+procedure OpDo;
+var
+  StartVal, LimitVal: TForthValue;
+begin
+  StartVal := PopD;
+  LimitVal := PopD;
+  PushR(LimitVal);
+  PushR(StartVal);
+end;
+
+procedure OpLoop;
+var
+  Target: PPWord;
+  IndexVal, LimitVal: TForthValue;
+begin
+  Target := PPWord(IP^);
+  IndexVal := PopR;
+  LimitVal := PopR;
+
+  Inc(IndexVal.IntVal);
+
+  if IndexVal.IntVal < LimitVal.IntVal then
+  begin
+    PushR(LimitVal);
+    PushR(IndexVal);
+    IP := Target;
+  end;
+  Inc(IP);
+end;
+
+procedure OpI;
+begin
+  if RSP >= 1 then PushD(CloneValue(RStack[RSP]));
+end;
+
+procedure OpJ;
+begin
+  if RSP >= 3 then PushD(CloneValue(RStack[RSP - 2]));
+end;
+
+// --- Implicit Type Conversion & Math ---
+
+procedure MatchMathTypes(var v1, v2: TForthValue);
+begin
+  if (v1.VType = ftReal) and (v2.VType = ftInteger) then
+  begin
+    v2.RealVal := v2.IntVal;
+    v2.VType := ftReal;
+  end
+  else if (v1.VType = ftInteger) and (v2.VType = ftReal) then
+  begin
+    v1.RealVal := v1.IntVal;
+    v1.VType := ftReal;
+  end;
+end;
+
+procedure OpAdd;
+var
+  v1, v2: TForthValue;
+begin
+  v2 := PopD; v1 := PopD;
+  MatchMathTypes(v1, v2);
+  if v1.VType = ftReal then PushD(MakeReal(v1.RealVal + v2.RealVal))
+  else if v1.VType = ftInteger then PushD(MakeInt(v1.IntVal + v2.IntVal))
+  else raise Exception.Create('Incompatible types for +');
+end;
+
+procedure OpSub;
+var
+  v1, v2: TForthValue;
+begin
+  v2 := PopD; v1 := PopD;
+  MatchMathTypes(v1, v2);
+  if v1.VType = ftReal then PushD(MakeReal(v1.RealVal - v2.RealVal))
+  else if v1.VType = ftInteger then PushD(MakeInt(v1.IntVal - v2.IntVal))
+  else raise Exception.Create('Incompatible types for -');
+end;
+
+procedure OpMul;
+var
+  v1, v2: TForthValue;
+begin
+  v2 := PopD; v1 := PopD;
+  MatchMathTypes(v1, v2);
+  if v1.VType = ftReal then PushD(MakeReal(v1.RealVal * v2.RealVal))
+  else if v1.VType = ftInteger then PushD(MakeInt(v1.IntVal * v2.IntVal))
+  else raise Exception.Create('Incompatible types for *');
+end;
+
+procedure OpDiv;
+var
+  v1, v2: TForthValue;
+begin
+  v2 := PopD; v1 := PopD;
+  MatchMathTypes(v1, v2);
+  if v1.VType = ftReal then PushD(MakeReal(v1.RealVal / v2.RealVal))
+  else if v1.VType = ftInteger then
+  begin
+    if v2.IntVal = 0 then raise Exception.Create('Division by zero');
+    PushD(MakeInt(v1.IntVal div v2.IntVal));
+  end
+  else raise Exception.Create('Incompatible types for /');
+end;
+
+procedure OpMod;
+var
+  v1, v2: TForthValue;
+begin
+  v2 := PopD; v1 := PopD;
+  if (v1.VType = ftInteger) and (v2.VType = ftInteger) then PushD(MakeInt(v1.IntVal mod v2.IntVal))
+  else raise Exception.Create('MOD requires integer operands');
+end;
+
+procedure OpEqual;
+var
+  v1, v2: TForthValue;
+  eq: Boolean;
+begin
+  v2 := PopD; v1 := PopD;
+  MatchMathTypes(v1, v2);
+  eq := False;
+  if v1.VType = ftReal then eq := (v1.RealVal = v2.RealVal)
+  else if v1.VType = ftInteger then eq := (v1.IntVal = v2.IntVal)
+  else if (v1.VType = ftString) and (v2.VType = ftString) then eq := (v1.StrPtr^ = v2.StrPtr^);
+  FreeValue(v1); FreeValue(v2);
+  if eq then PushD(MakeInt(-1)) else PushD(MakeInt(0));
+end;
+
+procedure OpLessThan;
+var
+  v1, v2: TForthValue;
+  lt: Boolean;
+begin
+  v2 := PopD; v1 := PopD;
+  MatchMathTypes(v1, v2);
+  lt := False;
+  if v1.VType = ftReal then lt := (v1.RealVal < v2.RealVal)
+  else if v1.VType = ftInteger then lt := (v1.IntVal < v2.IntVal);
+  FreeValue(v1); FreeValue(v2);
+  if lt then PushD(MakeInt(-1)) else PushD(MakeInt(0));
+end;
+
+procedure OpGreaterThan;
+var
+  v1, v2: TForthValue;
+  gt: Boolean;
+begin
+  v2 := PopD; v1 := PopD;
+  MatchMathTypes(v1, v2);
+  gt := False;
+  if v1.VType = ftReal then gt := (v1.RealVal > v2.RealVal)
+  else if v1.VType = ftInteger then gt := (v1.IntVal > v2.IntVal);
+  FreeValue(v1); FreeValue(v2);
+  if gt then PushD(MakeInt(-1)) else PushD(MakeInt(0));
+end;
+
+// --- Advanced Math Primitives ---
+
+procedure OpSin;
+var
+  v: TForthValue;
+  r: Real;
+begin
+  v := PopD;
+  if v.VType = ftInteger then r := v.IntVal
+  else if v.VType = ftReal then r := v.RealVal
+  else raise Exception.Create('SIN requires numeric argument');
+  FreeValue(v);
+  PushD(MakeReal(Sin(r)));
+end;
+
+procedure OpCos;
+var
+  v: TForthValue;
+  r: Real;
+begin
+  v := PopD;
+  if v.VType = ftInteger then r := v.IntVal
+  else if v.VType = ftReal then r := v.RealVal
+  else raise Exception.Create('COS requires numeric argument');
+  FreeValue(v);
+  PushD(MakeReal(Cos(r)));
+end;
+
+procedure OpSqrt;
+var
+  v: TForthValue;
+  r: Real;
+begin
+  v := PopD;
+  if v.VType = ftInteger then r := v.IntVal
+  else if v.VType = ftReal then r := v.RealVal
+  else raise Exception.Create('SQRT requires numeric argument');
+
+  if r < 0 then raise Exception.Create('SQRT argument cannot be negative');
+  FreeValue(v);
+  PushD(MakeReal(Sqrt(r)));
+end;
+
+procedure OpPow;
+var
+  vBase, vExp: TForthValue;
+  b, e: Real;
+begin
+  vExp := PopD; vBase := PopD;
+  if vBase.VType = ftInteger then b := vBase.IntVal
+  else if vBase.VType = ftReal then b := vBase.RealVal
+  else raise Exception.Create('POW base must be numeric');
+
+  if vExp.VType = ftInteger then e := vExp.IntVal
+  else if vExp.VType = ftReal then e := vExp.RealVal
+  else raise Exception.Create('POW exponent must be numeric');
+
+  FreeValue(vBase); FreeValue(vExp);
+  PushD(MakeReal(Power(b, e)));
+end;
+
+// --- Stack Operations ---
+
+procedure OpDrop;
+var
+  v: TForthValue;
+begin
+  v := PopD;
+  FreeValue(v);
+end;
+
+procedure OpDup;
+begin
+  if DSP <= 0 then raise Exception.Create('Stack Underflow');
+  PushD(CloneValue(DStack[DSP]));
+end;
+
+procedure OpSwap;
+var
+  tmp: TForthValue;
+begin
+  if DSP < 2 then raise Exception.Create('Stack Underflow');
+  tmp := DStack[DSP];
+  DStack[DSP] := DStack[DSP - 1];
+  DStack[DSP - 1] := tmp;
+end;
+
+procedure OpOver;
+begin
+  if DSP < 2 then raise Exception.Create('Stack Underflow');
+  PushD(CloneValue(DStack[DSP - 1]));
+end;
+
+procedure OpPick;
+var
+  nVal: TForthValue;
+  idx: Integer;
+begin
+  nVal := PopD;
+  idx := DSP - nVal.IntVal;
+  if (idx < 1) or (idx > DSP) then raise Exception.Create('PICK index out of bounds');
+  PushD(CloneValue(DStack[idx]));
+end;
+
+procedure OpRoll;
+var
+  nVal, tmp: TForthValue;
+  n, i, idx: Integer;
+begin
+  nVal := PopD;
+  n := nVal.IntVal;
+  if n = 0 then Exit;
+  idx := DSP - n;
+  if (idx < 1) or (idx > DSP) then raise Exception.Create('ROLL index out of bounds');
+  tmp := DStack[idx];
+  for i := idx to DSP - 1 do DStack[i] := DStack[i + 1];
+  DStack[DSP] := tmp;
+end;
+
+procedure OpToR;
+begin
+  PushR(PopD);
+end;
+
+procedure OpRFrom;
+begin
+  PushD(PopR);
+end;
+
+procedure OpRFetch;
+begin
+  if RSP <= 0 then raise Exception.Create('Return Stack Underflow');
+  PushD(CloneValue(RStack[RSP]));
+end;
+
+// --- Explicit Type Conversions & Strings ---
+
+procedure OpToInt;
+var
+  v: TForthValue;
+  res: Integer;
+begin
+  v := PopD; res := 0;
+  case v.VType of
+    ftInteger: res := v.IntVal;
+    ftReal:    res := Trunc(v.RealVal);
+    ftString:  if v.StrPtr <> nil then res := StrToIntDef(v.StrPtr^, 0);
+    ftCodeAddr:res := PtruInt(v.CodeAddr);
+    ftDataAddr:res := v.DataAddr;
+  end;
+  FreeValue(v);
+  PushD(MakeInt(res));
+end;
+
+procedure OpToReal;
+var
+  v: TForthValue;
+  res: Real;
+begin
+  v := PopD; res := 0.0;
+  case v.VType of
+    ftInteger: res := v.IntVal;
+    ftReal:    res := v.RealVal;
+    ftString:  if v.StrPtr <> nil then res := StrToFloatDef(v.StrPtr^, 0.0);
+  end;
+  FreeValue(v);
+  PushD(MakeReal(res));
+end;
+
+procedure OpToStr;
+var
+  v: TForthValue;
+  res: ShortString;
+begin
+  v := PopD; res := '';
+  case v.VType of
+    ftInteger: res := IntToStr(v.IntVal);
+    ftReal:    res := FloatToStr(v.RealVal);
+    ftString:  if v.StrPtr <> nil then res := v.StrPtr^;
+    ftDataAddr:res := '$' + IntToHex(v.DataAddr, 4);
+    ftCodeAddr:res := '$' + IntToHex(PtruInt(v.CodeAddr), 8);
+  end;
+  FreeValue(v);
+  PushD(MakeString(res));
+end;
+
+procedure OpStrLen;
+var
+  v: TForthValue;
+  len: Integer;
+begin
+  v := PopD;
+  if v.VType <> ftString then raise Exception.Create('STRLEN requires string');
+  if v.StrPtr <> nil then len := Length(v.StrPtr^) else len := 0;
+  FreeValue(v);
+  PushD(MakeInt(len));
+end;
+
+procedure OpConcat;
+var
+  v1, v2: TForthValue;
+  res: ShortString;
+begin
+  v2 := PopD; v1 := PopD;
+  if (v1.VType <> ftString) or (v2.VType <> ftString) then raise Exception.Create('CONCAT requires strings');
+  res := v1.StrPtr^ + v2.StrPtr^;
+  FreeValue(v1); FreeValue(v2);
+  PushD(MakeString(res));
+end;
+
+procedure OpSubstr;
+var
+  vStr, vStart, vLen: TForthValue;
+  sub: ShortString;
+begin
+  vLen := PopD; vStart := PopD; vStr := PopD;
+  if (vStr.VType <> ftString) or (vStart.VType <> ftInteger) or (vLen.VType <> ftInteger) then
+    raise Exception.Create('SUBSTR needs: string start len');
+  sub := Copy(vStr.StrPtr^, vStart.IntVal, vLen.IntVal);
+  FreeValue(vStr);
+  PushD(MakeString(sub));
+end;
+
+// --- Printing ---
+
+procedure OpPrint;
+var
+  v: TForthValue;
+begin
+  v := PopD;
+  case v.VType of
+    ftInteger: Write(v.IntVal, ' ');
+    ftReal:    Write(v.RealVal:0:4, ' ');
+    ftString:  begin if v.StrPtr <> nil then Write(v.StrPtr^); Write(' '); end;
+    ftCodeAddr:Write('<code:', PtruInt(v.CodeAddr), '> ');
+    ftDataAddr:Write('<data:', v.DataAddr, '> ');
+  end;
+  FreeValue(v);
+end;
+
+procedure OpCR;
+begin
+  WriteLn;
+end;
+
+procedure OpDotS;
+var
+  i: Integer;
+begin
+  Write('<', DSP, '> ');
+  for i := 1 to DSP do
+  begin
+    case DStack[i].VType of
+      ftInteger: Write(DStack[i].IntVal, ' ');
+      ftReal:    Write(DStack[i].RealVal:0:2, ' ');
+      ftString:  Write('"', DStack[i].StrPtr^, '" ');
+      ftCodeAddr:Write('<C:', PtruInt(DStack[i].CodeAddr), '> ');
+      ftDataAddr:Write('<D:', DStack[i].DataAddr, '> ');
+    end;
+  end;
+  WriteLn;
+end;
+
+// --- Memory & Heap ---
+
+procedure OpHere;
+begin
+  PushD(MakeDataAddr(HeapPtr));
+end;
+
+procedure OpAllot;
+var
+  v: TForthValue;
+begin
+  v := PopD;
+  if v.VType <> ftInteger then raise Exception.Create('ALLOT requires integer size');
+  Inc(HeapPtr, v.IntVal);
+end;
+
+procedure OpStore; // !
+var
+  vAddr, vVal: TForthValue;
+  addr: Integer;
+begin
+  vAddr := PopD; vVal := PopD;
+  addr := vAddr.DataAddr;
+  PInteger(@Heap[addr])^ := vVal.IntVal;
+end;
+
+procedure OpFetch; // @
+var
+  vAddr: TForthValue;
+  val: Integer;
+begin
+  vAddr := PopD;
+  val := PInteger(@Heap[vAddr.DataAddr])^;
+  PushD(MakeInt(val));
+end;
+
+procedure OpCStore; // C!
+var
+  vAddr, vVal: TForthValue;
+begin
+  vAddr := PopD; vVal := PopD;
+  Heap[vAddr.DataAddr] := Byte(vVal.IntVal);
+end;
+
+procedure OpCFetch; // C@
+var
+  vAddr: TForthValue;
+begin
+  vAddr := PopD;
+  PushD(MakeInt(Heap[vAddr.DataAddr]));
+end;
+
+// --- File I/O & Script Parsing ---
+
+procedure ProcessLine(Line: String); forward;
+
+procedure OpInclude;
+var
+  v: TForthValue;
+  FileName: ShortString;
+  F: TextFile;
+  Line: String;
+begin
+  v := PopD;
+  if v.VType <> ftString then raise Exception.Create('INCLUDE requires a string filename');
+
+  if (v.StrPtr = nil) or (v.StrPtr^ = '') then
+  begin
+    FreeValue(v);
+    raise Exception.Create('Filename cannot be empty');
+  end;
+
+  FileName := v.StrPtr^;
+  FreeValue(v);
+
+  if not FileExists(FileName) then raise Exception.Create('File not found: ' + FileName);
+
+  AssignFile(F, FileName);
+  {$I-} Reset(F); {$I+}
+  if IOResult <> 0 then raise Exception.Create('Failed to open file: ' + FileName);
+
+  try
+    while not Eof(F) do
+    begin
+      ReadLn(F, Line);
+      Line := Trim(Line);
+      if (Line <> '') and (Copy(Line, 1, 1) <> '\') then
+        ProcessLine(Line);
+    end;
+  finally
+    CloseFile(F);
+  end;
+end;
+
+procedure OpOpenFile; // ( filename-str mode-int -- handle-int )
+var
+  vMode, vName: TForthValue;
+  F: ^TextFile;
+begin
+  vMode := PopD; vName := PopD;
+  if (vName.VType <> ftString) or (vMode.VType <> ftInteger) then
+    raise Exception.Create('OPEN-FILE needs: "filename" mode');
+
+  New(F);
+  AssignFile(F^, vName.StrPtr^);
+  case vMode.IntVal of
+    0: Reset(F^);
+    1: Rewrite(F^);
+    2: Append(F^);
+  else
+    begin
+      Dispose(F);
+      FreeValue(vName); FreeValue(vMode);
+      raise Exception.Create('Invalid file mode');
+    end;
+  end;
+  FreeValue(vName); FreeValue(vMode);
+  PushD(MakeInt(PtruInt(F)));
+end;
+
+procedure OpCloseFile; // ( handle-int -- )
+var
+  vHandle: TForthValue;
+  F: ^TextFile;
+begin
+  vHandle := PopD;
+  if vHandle.VType <> ftInteger then raise Exception.Create('CLOSE-FILE requires file handle');
+  F := Ptr(vHandle.IntVal);
+  if F <> nil then
+  begin
+    CloseFile(F^);
+    Dispose(F);
+  end;
+end;
+
+procedure OpReadLine; // ( handle-int -- line-str eof-flag )
+var
+  vHandle: TForthValue;
+  F: ^TextFile;
+  Line: String;
+  IsEof: Integer;
+begin
+  vHandle := PopD;
+  if vHandle.VType <> ftInteger then raise Exception.Create('READ-LINE requires file handle');
+
+  F := Ptr(vHandle.IntVal);
+  Line := ''; IsEof := 0;
+
+  if (F <> nil) and not Eof(F^) then
+    ReadLn(F^, Line)
+  else
+    IsEof := -1;
+
+  PushD(MakeString(Line));
+  PushD(MakeInt(IsEof));
+end;
+
+procedure OpWriteLine; // ( str handle-int -- )
+var
+  vHandle, vStr: TForthValue;
+  F: ^TextFile;
+begin
+  vHandle := PopD; vStr := PopD;
+  if (vStr.VType <> ftString) or (vHandle.VType <> ftInteger) then
+    raise Exception.Create('WRITE-LINE needs: "text" handle');
+
+  F := Ptr(vHandle.IntVal);
+  if F <> nil then WriteLn(F^, vStr.StrPtr^);
+  FreeValue(vStr);
+end;
+
+// --- Exception Handling (CATCH / THROW) ---
+
+procedure OpCatchSuccess;
+var
+  vMarker, vThread, vSavedIP, vSavedDSP: TForthValue;
+begin
+  vMarker := PopR; vThread := PopR; vSavedIP := PopR; vSavedDSP := PopR;
+  if vThread.CodeAddr <> nil then FreeMem(vThread.CodeAddr, 2 * SizeOf(PWord));
+  IP := PPWord(vSavedIP.CodeAddr);
+  PushD(MakeInt(0));
+end;
+
+procedure OpCatch; // ( xt -- exception-code | 0 )
+var
+  vXT: TForthValue;
+  xt: PWord;
+  CatchThread: PPWord;
+begin
+  vXT := PopD;
+  if vXT.VType <> ftCodeAddr then
+  begin
+    FreeValue(vXT);
+    raise Exception.Create('CATCH requires code address (xt)');
+  end;
+
+  xt := PWord(vXT.CodeAddr);
+  FreeValue(vXT);
+  if xt = nil then raise Exception.Create('Invalid execution token');
+
+  GetMem(CatchThread, 2 * SizeOf(PWord));
+  PPWord(PByte(CatchThread) + 0 * SizeOf(PWord))^ := xt;
+  PPWord(PByte(CatchThread) + 1 * SizeOf(PWord))^ := pCatchSuccess;
+
+  PushR(MakeInt(DSP));
+  PushR(MakeCodeAddr(IP));
+  PushR(MakeCodeAddr(CatchThread));
+  PushR(MakeInt(CATCH_MARKER));
+
+  IP := CatchThread;
+end;
+
+procedure OpThrow; // ( error-code -- )
+var
+  vCode, vMarker, vThread, vSavedIP, vSavedDSP: TForthValue;
+  ErrCode: Integer;
+  FoundFrame: Boolean;
+begin
+  vCode := PopD;
+  if vCode.VType <> ftInteger then
+  begin
+    FreeValue(vCode);
+    Exit;
+  end;
+
+  ErrCode := vCode.IntVal;
+  FreeValue(vCode);
+  if ErrCode = 0 then Exit;
+
+  FoundFrame := False;
+  while RSP > 0 do
+  begin
+    if (RStack[RSP].VType = ftInteger) and (RStack[RSP].IntVal = CATCH_MARKER) then
+    begin
+      FoundFrame := True;
+      Break;
+    end;
+    FreeValue(RStack[RSP]);
+    Dec(RSP);
+  end;
+
+  if FoundFrame then
+  begin
+    vMarker := PopR; vThread := PopR; vSavedIP := PopR; vSavedDSP := PopR;
+    if vThread.CodeAddr <> nil then FreeMem(vThread.CodeAddr, 2 * SizeOf(PWord));
+
+    while DSP > vSavedDSP.IntVal do OpDrop;
+
+    DSP := vSavedDSP.IntVal;
+    IP := PPWord(vSavedIP.CodeAddr);
+    PushD(MakeInt(ErrCode));
+  end
+  else
+  begin
+    WriteLn('Unhandled Exception: ', ErrCode);
+    DSP := 0; RSP := 0; IP := nil;
+    EngineRunning := False;
+  end;
+end;
+
+procedure OpTick; // ( "name" -- xt )
+var
+  WordName: ShortString;
+  w: PWord;
+begin
+  WordName := CompilingWordName;
+  w := FindWord(WordName);
+  if w = nil then raise Exception.Create('Word not found: ' + WordName);
+  PushD(MakeCodeAddr(w));
+end;
+
+procedure OpExecute; // ( xt -- )
+var
+  vXT: TForthValue;
+  w: PWord;
+begin
+  vXT := PopD;
+  if vXT.VType <> ftCodeAddr then
+  begin
+    FreeValue(vXT);
+    raise Exception.Create('EXECUTE requires code address');
+  end;
+
+  w := PWord(vXT.CodeAddr);
+  FreeValue(vXT);
+
+  if w <> nil then
+  begin
+    if @w^.Code = @OpDoCol then
+    begin
+      PushR(MakeCodeAddr(IP));
+      IP := PPWord(w^.Param);
+    end
+    else
+    begin
+      W := w;
+      w^.Code();
+    end;
+  end;
+end;
+
+// --- Vocabularies & Search Order Primitives ---
+
+procedure OpWordList; // ( -- wid )
+var
+  wl: PWordList;
+begin
+  wl := CreateWordList('UNNAMED');
+  PushD(MakeDataAddr(PtruInt(wl)));
+end;
+
+procedure OpGetCurrent; // ( -- wid )
+begin
+  PushD(MakeDataAddr(PtruInt(CurrentWordList)));
+end;
+
+procedure OpSetCurrent; // ( wid -- )
+var
+  v: TForthValue;
+begin
+  v := PopD;
+  CurrentWordList := PWordList(v.DataAddr);
+end;
+
+procedure OpDefinitions;
+begin
+  if SearchOrderCount > 0 then CurrentWordList := SearchOrder[1];
+end;
+
+procedure OpAlso;
+var
+  i: Integer;
+begin
+  if SearchOrderCount >= MAX_ORDER then raise Exception.Create('Search order overflow');
+  for i := SearchOrderCount downto 1 do SearchOrder[i + 1] := SearchOrder[i];
+  Inc(SearchOrderCount);
+end;
+
+procedure OpOnly;
+begin
+  SearchOrderCount := 1;
+  SearchOrder[1] := ForthWordList;
+  CurrentWordList := ForthWordList;
+end;
+
+procedure OpForth;
+begin
+  if SearchOrderCount = 0 then Inc(SearchOrderCount);
+  SearchOrder[1] := ForthWordList;
+end;
+
+procedure OpGetOrder;
+var
+  i: Integer;
+begin
+  for i := SearchOrderCount downto 1 do PushD(MakeDataAddr(PtruInt(SearchOrder[i])));
+  PushD(MakeInt(SearchOrderCount));
+end;
+
+procedure OpSetOrder;
+var
+  vCount, vWid: TForthValue;
+  n, i: Integer;
+begin
+  vCount := PopD; n := vCount.IntVal;
+  if n = -1 then begin OpOnly; Exit; end;
+  if (n < 0) or (n > MAX_ORDER) then raise Exception.Create('Invalid search order count');
+
+  SearchOrderCount := n;
+  for i := 1 to n do
+  begin
+    vWid := PopD;
+    SearchOrder[i] := PWordList(vWid.DataAddr);
+  end;
+end;
+
+procedure OpOrder;
+var
+  i: Integer;
+begin
+  Write('Context: ');
+  for i := 1 to SearchOrderCount do
+    if SearchOrder[i] <> nil then Write(SearchOrder[i]^.Name, ' ');
+  WriteLn;
+  WriteLn('Current: ', CurrentWordList^.Name);
+end;
+
+procedure OpVocabRuntime;
+begin
+  SearchOrder[1] := PWordList(W^.Param);
+end;
+
+procedure OpVocabulary;
+var
+  VocabName: ShortString;
+  wl: PWordList;
+  w: PWord;
+begin
+  if State = 1 then raise Exception.Create('VOCABULARY cannot be used in compile mode');
+  VocabName := CompilingWordName;
+  wl := CreateWordList(VocabName);
+  w := AddWord(VocabName, OpVocabRuntime);
+  w^.Param := wl;
+end;
+
+// --- Colon Compiler & Control Structure Immediates ---
+
+procedure OpColon;
+begin
+  State := 1;
+  CompilePtr := 0;
+  CompilingWordName := '';
+end;
+
+procedure OpSemicolon;
+var
+  NewW: PWord;
+  CodeArray: PPWord;
+  i: Integer;
+begin
+  CompileBuffer[CompilePtr] := pExit;
+  Inc(CompilePtr);
+
+  GetMem(CodeArray, CompilePtr * SizeOf(PWord));
+  for i := 0 to CompilePtr - 1 do
+    PPWord(PByte(CodeArray) + i * SizeOf(PWord))^ := CompileBuffer[i];
+
+  NewW := AddWord(CompilingWordName, OpDoCol);
+  NewW^.Param := CodeArray;
+
+  State := 0;
+end;
+
+procedure OpIf;
+begin
+  if State <> 1 then raise Exception.Create('IF only allowed in compilation mode');
+  CompileBuffer[CompilePtr] := p0Branch; Inc(CompilePtr);
+  PushR(MakeCodeAddr(@CompileBuffer[CompilePtr]));
+  CompileBuffer[CompilePtr] := nil; Inc(CompilePtr);
+end;
+
+procedure OpElse;
+var
+  v: TForthValue;
+  TargetPtr: PPWord;
+begin
+  if State <> 1 then raise Exception.Create('ELSE only allowed in compilation mode');
+  CompileBuffer[CompilePtr] := pBranch; Inc(CompilePtr);
+  v := PopR;
+  TargetPtr := PPWord(v.CodeAddr);
+  PushR(MakeCodeAddr(@CompileBuffer[CompilePtr]));
+  CompileBuffer[CompilePtr] := nil; Inc(CompilePtr);
+  TargetPtr^ := PWord(@CompileBuffer[CompilePtr]);
+end;
+
+procedure OpThen;
+var
+  v: TForthValue;
+  TargetPtr: PPWord;
+begin
+  if State <> 1 then raise Exception.Create('THEN only allowed in compilation mode');
+  v := PopR;
+  TargetPtr := PPWord(v.CodeAddr);
+  TargetPtr^ := PWord(@CompileBuffer[CompilePtr]);
+end;
+
+procedure OpCompDo;
+begin
+  if State <> 1 then raise Exception.Create('DO only allowed in compilation mode');
+  CompileBuffer[CompilePtr] := pDo; Inc(CompilePtr);
+  PushR(MakeCodeAddr(@CompileBuffer[CompilePtr]));
+end;
+
+procedure OpCompLoop;
+var
+  v: TForthValue;
+  LoopTop: PPWord;
+begin
+  if State <> 1 then raise Exception.Create('LOOP only allowed in compilation mode');
+  CompileBuffer[CompilePtr] := pLoop; Inc(CompilePtr);
+  v := PopR;
+  LoopTop := PPWord(v.CodeAddr);
+  CompileBuffer[CompilePtr] := PWord(LoopTop); Inc(CompilePtr);
+end;
+
+// --- Dictionary Initialization ---
+
+procedure InitDictionary;
+begin
+  ForthWordList := CreateWordList('FORTH');
+  CurrentWordList := ForthWordList;
+  SearchOrderCount := 1;
+  SearchOrder[1] := ForthWordList;
+
+  pDoCol        := AddWord('(DOCOL)', OpDoCol);
+  pExit         := AddWord('EXIT', OpExit);
+  pLit          := AddWord('(LIT)', OpLit);
+  pBranch       := AddWord('(BRANCH)', OpBranch);
+  p0Branch      := AddWord('(0BRANCH)', Op0Branch);
+  pDo           := AddWord('(DO)', OpDo);
+  pLoop         := AddWord('(LOOP)', OpLoop);
+  pCatchSuccess := AddWord('(CATCH-SUCCESS)', OpCatchSuccess);
+
+  // Stack Shuffling
+  AddWord('DROP', OpDrop);
+  AddWord('DUP', OpDup);
+  AddWord('SWAP', OpSwap);
+  AddWord('OVER', OpOver);
+  AddWord('PICK', OpPick);
+  AddWord('ROLL', OpRoll);
+  AddWord('>R', OpToR);
+  AddWord('R>', OpRFrom);
+  AddWord('R@', OpRFetch);
+
+  // Math & Logic
+  AddWord('+', OpAdd);
+  AddWord('-', OpSub);
+  AddWord('*', OpMul);
+  AddWord('/', OpDiv);
+  AddWord('MOD', OpMod);
+  AddWord('=', OpEqual);
+  AddWord('<', OpLessThan);
+  AddWord('>', OpGreaterThan);
+
+  // Advanced Math
+  AddWord('SIN', OpSin);
+  AddWord('COS', OpCos);
+  AddWord('SQRT', OpSqrt);
+  AddWord('POW', OpPow);
+
+  // Conversions & Strings
+  AddWord('>INT', OpToInt);
+  AddWord('>REAL', OpToReal);
+  AddWord('>STR', OpToStr);
+  AddWord('STRLEN', OpStrLen);
+  AddWord('CONCAT', OpConcat);
+  AddWord('SUBSTR', OpSubstr);
+
+  // Output
+  AddWord('.', OpPrint);
+  AddWord('CR', OpCR);
+  AddWord('.S', OpDotS);
+
+  // Memory / Heap
+  AddWord('HERE', OpHere);
+  AddWord('ALLOT', OpAllot);
+  AddWord('!', OpStore);
+  AddWord('@', OpFetch);
+  AddWord('C!', OpCStore);
+  AddWord('C@', OpCFetch);
+
+  // File I/O & Scripting
+  AddWord('INCLUDE', OpInclude);
+  AddWord('OPEN-FILE', OpOpenFile);
+  AddWord('CLOSE-FILE', OpCloseFile);
+  AddWord('READ-LINE', OpReadLine);
+  AddWord('WRITE-LINE', OpWriteLine);
+
+  // Exception Handling
+  AddWord('CATCH', OpCatch);
+  AddWord('THROW', OpThrow);
+  AddWord("'", OpTick);
+  AddWord('EXECUTE', OpExecute);
+
+  // Vocabularies
+  AddWord('WORDLIST', OpWordList);
+  AddWord('GET-CURRENT', OpGetCurrent);
+  AddWord('SET-CURRENT', OpSetCurrent);
+  AddWord('DEFINITIONS', OpDefinitions);
+  AddWord('ALSO', OpAlso);
+  AddWord('ONLY', OpOnly);
+  AddWord('FORTH', OpForth);
+  AddWord('GET-ORDER', OpGetOrder);
+  AddWord('SET-ORDER', OpSetOrder);
+  AddWord('ORDER', OpOrder);
+  AddWord('VOCABULARY', OpVocabulary);
+
+  // Compiler Control Immediates
+  AddWord(':', OpColon);
+  AddWord(';', OpSemicolon, True);
+  AddWord('IF', OpIf, True);
+  AddWord('ELSE', OpElse, True);
+  AddWord('THEN', OpThen, True);
+  AddWord('DO', OpCompDo, True);
+  AddWord('LOOP', OpCompLoop, True);
+  AddWord('I', OpI);
+  AddWord('J', OpJ);
+end;
+
+// --- Token Processing & Parser ---
+
+procedure ProcessToken(Token: ShortString);
+var
+  w: PWord;
+  iVal: Integer;
+  rVal: Real;
+  ValPtr: PForthValue;
+  SingleCode: array[0..1] of PWord;
+begin
+  if Token = '' then Exit;
+
+  if (State = 1) and (CompilingWordName = '') then
+  begin
+    CompilingWordName := Token;
+    Exit;
+  end;
+
+  w := FindWord(Token);
+
+  if w <> nil then
+  begin
+    if State = 0 then
+    begin
+      if @w^.Code = @OpDoCol then
+      begin
+        SingleCode[0] := w;
+        SingleCode[1] := nil;
+        IP := @SingleCode[0];
+        ExecuteEngine;
+      end
+      else
+      begin
+        W := w;
+        w^.Code();
+      end;
+    end
+    else
+    begin
+      if w^.IsImmediate then
+      begin
+        W := w;
+        w^.Code();
+      end
+      else
+      begin
+        CompileBuffer[CompilePtr] := w;
+        Inc(CompilePtr);
+      end;
+    end;
+  end
+  else if (Length(Token) >= 2) and (Token[1] = '"') and (Token[Length(Token)] = '"') then
+  begin
+    New(ValPtr);
+    ValPtr^ := MakeString(Copy(Token, 2, Length(Token) - 2));
+    if State = 0 then PushD(ValPtr^)
+    else
+    begin
+      CompileBuffer[CompilePtr] := pLit; Inc(CompilePtr);
+      CompileBuffer[CompilePtr] := PWord(ValPtr); Inc(CompilePtr);
+    end;
+  end
+  else if TryStrToInt(Token, iVal) then
+  begin
+    New(ValPtr);
+    ValPtr^ := MakeInt(iVal);
+    if State = 0 then PushD(ValPtr^)
+    else
+    begin
+      CompileBuffer[CompilePtr] := pLit; Inc(CompilePtr);
+      CompileBuffer[CompilePtr] := PWord(ValPtr); Inc(CompilePtr);
+    end;
+  end
+  else if TryStrToFloat(Token, rVal) then
+  begin
+    New(ValPtr);
+    ValPtr^ := MakeReal(rVal);
+    if State = 0 then PushD(ValPtr^)
+    else
+    begin
+      CompileBuffer[CompilePtr] := pLit; Inc(CompilePtr);
+      CompileBuffer[CompilePtr] := PWord(ValPtr); Inc(CompilePtr);
+    end;
+  end
+  else
+    WriteLn('Unknown word: ', Token);
+end;
+
+procedure ProcessLine(Line: String);
+var
+  i, len: Integer;
+  Token: ShortString;
+  InString: Boolean;
+begin
+  i := 1;
+  len := Length(Line);
+  Token := '';
+  InString := False;
+
+  while i <= len do
+  begin
+    if Line[i] = '"' then
+    begin
+      InString := not InString;
+      Token := Token + Line[i];
+    end
+    else if (Line[i] <= ' ') and not InString then
+    begin
+      if Token <> '' then
+      begin
+        ProcessToken(Token);
+        Token := '';
+      end;
+    end;
+    else
+      Token := Token + Line[i];
+    Inc(i);
+  end;
+
+  if Token <> '' then ProcessToken(Token);
+end;
+
+// --- Main Interactive REPL Entry Point ---
+
+var
+  InputLine: String;
+begin
+  InitDictionary;
+  WriteLn('Complete Typed Dual-Stack Direct-Threaded Forth Engine Ready.');
+  WriteLn('Enter Forth commands (e.g. 10 2.5 + . or : SQUARE DUP * ; 5 SQUARE .)');
+
+  while True do
+  begin
+    if State = 0 then Write('ok> ') else Write('compiling> ');
+    ReadLn(InputLine);
+    if UpperCase(Trim(InputLine)) = 'QUIT' then Break;
+
+    try
+      ProcessLine(InputLine);
+      WriteLn;
+    except
+      on E: Exception do
+      begin
+        WriteLn('ERROR: ', E.Message);
+        DSP := 0;
+        RSP := 0;
+        State := 0;
+      end;
+    end;
+  end;
+end.
