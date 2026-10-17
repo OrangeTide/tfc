@@ -15,9 +15,9 @@ if [ ! -x "$TFC" ]; then
   exit 1
 fi
 
-rm -f "$DIR/torture.tmp" "$DIR/torture.blk"
+rm -f "$DIR/torture.tmp" "$DIR/torture.blk" "$DIR/torture.tgt"
 OUT=$("$TFC" < "$SCRIPT")
-rm -f "$DIR/torture.tmp" "$DIR/torture.blk"
+rm -f "$DIR/torture.tmp" "$DIR/torture.blk" "$DIR/torture.tgt"
 STATUS=0
 
 echo "$OUT"

@@ -159,6 +159,26 @@ CLEAR
 "DUP +" "DUP *" FIND-REPLACE
 "find-replace" . RUN 25 ?=
 
+\ --- Metacompiler / cross-compiler ---
+T: SQUARE DUP * T;
+"mc-square" . 5 T' SQUARE RUN-TARGET 25 ?=
+T: CUBE DUP SQUARE * T;
+"mc-call" . 3 T' CUBE RUN-TARGET 27 ?=
+T: SUMN 0 SWAP 0 TDO I + TLOOP T;
+"mc-loop" . 5 T' SUMN RUN-TARGET 10 ?=
+T: ABSV DUP 0 < TIF 0 SWAP - TTHEN T;
+"mc-if-neg" . -7 T' ABSV RUN-TARGET 7 ?=
+"mc-if-pos" . 7 T' ABSV RUN-TARGET 7 ?=
+T: TSGN DUP 0 < TIF DROP -1 TELSE DROP 1 TTHEN T;
+"mc-else-neg" . -3 T' TSGN RUN-TARGET -1 ?=
+"mc-else-pos" . 9 T' TSGN RUN-TARGET 1 ?=
+T: TCOUNT TBEGIN 1 - DUP 0 = TUNTIL T;
+"mc-until" . 3 T' TCOUNT RUN-TARGET 0 ?=
+"mc-comma" . THERE >INT 42 T, THERE >INT SWAP - 4 ?=
+TWORDS
+0 64 .THEAP
+"tests/torture.tgt" SAVE-TARGET
+
 "TORTURE-COMPLETE" .
 .S
 BYE

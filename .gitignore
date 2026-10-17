@@ -2,3 +2,4 @@
 /tfc.o
 tests/*.tmp
 tests/*.blk
+tests/*.tgt

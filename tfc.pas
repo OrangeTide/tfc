@@ -59,6 +59,36 @@ const
   BLOCK_ROWS = 16;
   BLOCK_SIZE = BLOCK_COLS * BLOCK_ROWS; (* 1024 bytes per block *)
 
+  (* Metacompiler: target image size, target VM stack depths, and the
+     token-threaded opcode set emitted into the target image. *)
+  TARGET_SIZE = 65536;
+  TARGET_STACK = 256;
+  TARGET_LOOPS = 64;
+  TARGET_MAX_STEPS = 10000000;
+
+  TOP_EXIT    = 0;   (* return from word *)
+  TOP_CALL    = 1;   (* +addr: call target colon word *)
+  TOP_LIT     = 2;   (* +value: push literal *)
+  TOP_ZBRANCH = 3;   (* +addr: pop, branch if zero *)
+  TOP_BRANCH  = 4;   (* +addr: branch *)
+  TOP_DUP     = 10;
+  TOP_DROP    = 11;
+  TOP_SWAP    = 12;
+  TOP_OVER    = 13;
+  TOP_ADD     = 20;
+  TOP_SUB     = 21;
+  TOP_MUL     = 22;
+  TOP_DIV     = 23;
+  TOP_MOD     = 24;
+  TOP_EQ      = 30;
+  TOP_LT      = 31;
+  TOP_GT      = 32;
+  TOP_DOT     = 40;  (* print top of target stack *)
+  TOP_CR      = 41;
+  TOP_DO      = 50;  (* ( limit index -- ) start counted loop *)
+  TOP_LOOP    = 51;  (* +addr: step index, branch back while index < limit *)
+  TOP_I       = 52;  (* push current loop index *)
+
 type
   (* Line buffer used by the built-in text editor. *)
   TEditorBuffer = record
@@ -79,6 +109,16 @@ type
 
   (* In-memory image of one 64x16 Forth screen block. *)
   TBlockData = array[0..BLOCK_SIZE - 1] of Char;
+
+  (* A word in the target (cross-compiled) dictionary. *)
+  PTargetWord = ^TTargetWord;
+  TTargetWord = record
+    Name: ShortString;
+    IsPrimitive: Boolean;  (* True: compiles to Opcode; False: a colon word at Addr *)
+    Opcode: Integer;
+    Addr: Integer;         (* target image offset of the word's code *)
+    Prev: PTargetWord;
+  end;
 
   (* Block header for the free-list allocator. *)
   PBlockHeader = ^TBlockHeader;
@@ -123,6 +163,13 @@ var
   CurrentBlockData: TBlockData;
   CurrentBlockNum: Integer = 1;
   BlockFileName: ShortString = 'FORTH.BLK';
+
+  (* Metacompiler target image and dictionary *)
+  TargetHeap: array[0..TARGET_SIZE - 1] of Byte;
+  TargetHeapPtr: Integer = 0;
+  TargetDict: PTargetWord = nil;
+  TargetCompiling: Boolean = False;
+  TargetDefName: ShortString = '';
 
   (* Compiler State *)
   State: Integer = 0; (* 0 = Interpret, 1 = Compile *)
@@ -1302,7 +1349,7 @@ end;
 
 (* Lay down a branch/loop target cell holding a buffer index, and record it
    so OpSemicolon can relocate it into the final code array. *)
-procedure EmitTargetCell(TargetIndex: Integer);
+procedure EmitBranchTarget(TargetIndex: Integer);
 begin
   BranchFixups[BranchFixupCount] := CompilePtr;
   Inc(BranchFixupCount);
@@ -1351,7 +1398,7 @@ begin
   if State <> 1 then raise Exception.Create('IF only allowed in compilation mode');
   CompileBuffer[CompilePtr] := p0Branch; Inc(CompilePtr);
   PushR(MakeInt(CompilePtr));   (* remember the target cell to patch *)
-  EmitTargetCell(0);            (* placeholder, resolved by ELSE/THEN *)
+  EmitBranchTarget(0);          (* placeholder, resolved by ELSE/THEN *)
 end;
 
 procedure OpElse;
@@ -1363,7 +1410,7 @@ begin
   CompileBuffer[CompilePtr] := pBranch; Inc(CompilePtr);
   v := PopR; IfCell := v.IntVal;
   PushR(MakeInt(CompilePtr));   (* the ELSE branch cell, patched by THEN *)
-  EmitTargetCell(0);
+  EmitBranchTarget(0);
   (* IF's false branch lands at the start of the ELSE part *)
   CompileBuffer[IfCell] := PWord(PtrInt(CompilePtr));
 end;
@@ -1391,7 +1438,7 @@ begin
   if State <> 1 then raise Exception.Create('LOOP only allowed in compilation mode');
   CompileBuffer[CompilePtr] := pLoop; Inc(CompilePtr);
   v := PopR;
-  EmitTargetCell(v.IntVal);     (* branch back to the loop top *)
+  EmitBranchTarget(v.IntVal);   (* branch back to the loop top *)
 end;
 
 (* --- Debugging & Inspection --- *)
@@ -2399,6 +2446,554 @@ begin
   WriteLn('--- Block #', TargetNum, ' Evaluation Complete ---');
 end;
 
+(* --- Metacompiler (cross-compiler) --- *)
+
+(* The metacompiler compiles Forth source into a separate token-threaded
+   target image, independent of the host dictionary and stacks.  T: starts a
+   target definition; while compiling, ProcessToken routes each token here so
+   ordinary words (DUP, +, ...) are emitted as target opcodes and target
+   colon words as calls.  RUN-TARGET executes a compiled word in the target VM
+   below, seeding it from and returning results to the host data stack. *)
+
+procedure EmitTargetCell(Val: Integer);
+begin
+  if TargetHeapPtr + SizeOf(Integer) > TARGET_SIZE then
+    raise Exception.Create('Target image full');
+  PInteger(@TargetHeap[TargetHeapPtr])^ := Val;
+  Inc(TargetHeapPtr, SizeOf(Integer));
+end;
+
+procedure PatchTargetCell(Addr, Val: Integer);
+begin
+  if (Addr < 0) or (Addr + SizeOf(Integer) > TARGET_SIZE) then
+    raise Exception.Create('Target patch address out of range');
+  PInteger(@TargetHeap[Addr])^ := Val;
+end;
+
+function ReadTargetCell(Addr: Integer): Integer;
+begin
+  Result := PInteger(@TargetHeap[Addr])^;
+end;
+
+function FindTargetWord(const Name: ShortString): PTargetWord;
+var
+  curr: PTargetWord;
+  U: ShortString;
+begin
+  U := UpperCase(Name);
+  curr := TargetDict;
+  while curr <> nil do
+  begin
+    if curr^.Name = U then Exit(curr);
+    curr := curr^.Prev;
+  end;
+  Result := nil;
+end;
+
+procedure AddTargetPrim(const Name: ShortString; Opcode: Integer);
+var
+  sym: PTargetWord;
+begin
+  New(sym);
+  sym^.Name := UpperCase(Name);
+  sym^.IsPrimitive := True;
+  sym^.Opcode := Opcode;
+  sym^.Addr := 0;
+  sym^.Prev := TargetDict;
+  TargetDict := sym;
+end;
+
+function AddTargetColon(const Name: ShortString; Addr: Integer): PTargetWord;
+begin
+  New(Result);
+  Result^.Name := UpperCase(Name);
+  Result^.IsPrimitive := False;
+  Result^.Opcode := 0;
+  Result^.Addr := Addr;
+  Result^.Prev := TargetDict;
+  TargetDict := Result;
+end;
+
+procedure InitTargetDict;
+begin
+  AddTargetPrim('DUP', TOP_DUP);
+  AddTargetPrim('DROP', TOP_DROP);
+  AddTargetPrim('SWAP', TOP_SWAP);
+  AddTargetPrim('OVER', TOP_OVER);
+  AddTargetPrim('+', TOP_ADD);
+  AddTargetPrim('-', TOP_SUB);
+  AddTargetPrim('*', TOP_MUL);
+  AddTargetPrim('/', TOP_DIV);
+  AddTargetPrim('MOD', TOP_MOD);
+  AddTargetPrim('=', TOP_EQ);
+  AddTargetPrim('<', TOP_LT);
+  AddTargetPrim('>', TOP_GT);
+  AddTargetPrim('.', TOP_DOT);
+  AddTargetPrim('CR', TOP_CR);
+  AddTargetPrim('I', TOP_I);
+end;
+
+(* Compile one token into the current target definition. *)
+procedure CompileTargetToken(Token: ShortString);
+var
+  w: PTargetWord;
+  U, nm: ShortString;
+  n, p: Integer;
+begin
+  U := UpperCase(Token);
+
+  (* Target definition terminator *)
+  if U = 'T;' then
+  begin
+    EmitTargetCell(TOP_EXIT);
+    TargetCompiling := False;
+    WriteLn('Target word ', TargetDefName, ' compiled at target address: $',
+            IntToHex(FindTargetWord(TargetDefName)^.Addr, 4));
+    Exit;
+  end;
+
+  (* Control-flow builders patch with absolute target addresses, using the
+     idle host data stack to hold unresolved locations. *)
+  if U = 'TIF' then
+  begin
+    EmitTargetCell(TOP_ZBRANCH);
+    PushD(MakeInt(TargetHeapPtr));  (* cell to patch *)
+    EmitTargetCell(0);
+    Exit;
+  end;
+  if U = 'TELSE' then
+  begin
+    EmitTargetCell(TOP_BRANCH);
+    p := PopD.IntVal;               (* the TIF cell *)
+    PushD(MakeInt(TargetHeapPtr));  (* the TELSE cell, patched by TTHEN *)
+    EmitTargetCell(0);
+    PatchTargetCell(p, TargetHeapPtr);
+    Exit;
+  end;
+  if U = 'TTHEN' then
+  begin
+    p := PopD.IntVal;
+    PatchTargetCell(p, TargetHeapPtr);
+    Exit;
+  end;
+  if U = 'TBEGIN' then
+  begin
+    PushD(MakeInt(TargetHeapPtr));  (* loop destination *)
+    Exit;
+  end;
+  if U = 'TUNTIL' then
+  begin
+    EmitTargetCell(TOP_ZBRANCH);
+    EmitTargetCell(PopD.IntVal);    (* branch back if false *)
+    Exit;
+  end;
+  if U = 'TAGAIN' then
+  begin
+    EmitTargetCell(TOP_BRANCH);
+    EmitTargetCell(PopD.IntVal);
+    Exit;
+  end;
+  if U = 'TDO' then
+  begin
+    EmitTargetCell(TOP_DO);
+    PushD(MakeInt(TargetHeapPtr));  (* loop top *)
+    Exit;
+  end;
+  if U = 'TLOOP' then
+  begin
+    EmitTargetCell(TOP_LOOP);
+    EmitTargetCell(PopD.IntVal);
+    Exit;
+  end;
+  if U = 'TPOSTPONE' then
+  begin
+    nm := NextRawToken;
+    w := FindTargetWord(nm);
+    if w = nil then raise Exception.Create('TPOSTPONE: target word not found: ' + nm);
+    if w^.IsPrimitive then EmitTargetCell(w^.Opcode)
+    else begin EmitTargetCell(TOP_CALL); EmitTargetCell(w^.Addr); end;
+    Exit;
+  end;
+
+  (* Ordinary target word: primitive opcode or a call to a colon word. *)
+  w := FindTargetWord(U);
+  if w <> nil then
+  begin
+    if w^.IsPrimitive then
+      EmitTargetCell(w^.Opcode)
+    else
+    begin
+      EmitTargetCell(TOP_CALL);
+      EmitTargetCell(w^.Addr);
+    end;
+    Exit;
+  end;
+
+  (* Integer literal. *)
+  if TryStrToInt(Token, n) then
+  begin
+    EmitTargetCell(TOP_LIT);
+    EmitTargetCell(n);
+    Exit;
+  end;
+
+  raise Exception.Create('Unknown target word: ' + Token);
+end;
+
+procedure OpTargetColon; (* T: <name> ( -- ) begin a target definition *)
+var
+  nm: ShortString;
+begin
+  if TargetCompiling then raise Exception.Create('T: already compiling a target word');
+  nm := NextRawToken;
+  if nm = '' then raise Exception.Create('T: requires a word name');
+  AddTargetColon(nm, TargetHeapPtr);
+  TargetDefName := UpperCase(nm);
+  TargetCompiling := True;
+end;
+
+procedure OpTargetCreate; (* TCREATE <name> ( -- ) header pointing at THERE *)
+var
+  nm: ShortString;
+begin
+  nm := NextRawToken;
+  if nm = '' then raise Exception.Create('TCREATE requires a word name');
+  AddTargetColon(nm, TargetHeapPtr);
+end;
+
+procedure OpTargetHere; (* THERE ( -- taddr ) *)
+begin
+  PushD(MakeDataAddr(TargetHeapPtr));
+end;
+
+procedure OpTargetAllot; (* TALLOT ( n -- ) *)
+var
+  v: TForthValue;
+begin
+  v := PopD;
+  if v.VType <> ftInteger then
+  begin
+    FreeValue(v);
+    raise Exception.Create('TALLOT requires integer byte count');
+  end;
+  if TargetHeapPtr + v.IntVal > TARGET_SIZE then
+    raise Exception.Create('TALLOT exceeds target image');
+  Inc(TargetHeapPtr, v.IntVal);
+end;
+
+procedure OpTargetComma; (* T, ( n -- ) emit a 32-bit cell *)
+var
+  v: TForthValue;
+  Val: Integer;
+begin
+  v := PopD;
+  case v.VType of
+    ftInteger:  Val := v.IntVal;
+    ftDataAddr: Val := v.DataAddr;
+  else
+    FreeValue(v);
+    raise Exception.Create('T, requires an integer or address');
+  end;
+  FreeValue(v);
+  EmitTargetCell(Val);
+end;
+
+procedure OpTargetCComma; (* TC, ( byte -- ) emit one byte *)
+var
+  v: TForthValue;
+begin
+  v := PopD;
+  if v.VType <> ftInteger then
+  begin
+    FreeValue(v);
+    raise Exception.Create('TC, requires an integer');
+  end;
+  if TargetHeapPtr >= TARGET_SIZE then
+    raise Exception.Create('Target image full');
+  TargetHeap[TargetHeapPtr] := Byte(v.IntVal);
+  Inc(TargetHeapPtr);
+  FreeValue(v);
+end;
+
+procedure OpTargetTick; (* T' <name> ( -- target-xt ) *)
+var
+  nm: ShortString;
+  w: PTargetWord;
+begin
+  nm := NextRawToken;
+  if nm = '' then raise Exception.Create('T'' requires a target word name');
+  w := FindTargetWord(nm);
+  if w = nil then raise Exception.Create('Target word not found: ' + nm);
+  if w^.IsPrimitive then raise Exception.Create('T'' needs a colon word, not a primitive');
+  PushD(MakeDataAddr(w^.Addr));
+end;
+
+(* The target virtual machine: a token-threaded interpreter over TargetHeap. *)
+procedure ExecuteTargetWord(StartAddr: Integer);
+var
+  IP, Op, Steps: Integer;
+  DS: array[1..TARGET_STACK] of Integer;
+  DSPt: Integer;
+  CS: array[1..TARGET_STACK] of Integer;
+  CSPt: Integer;
+  LLimit, LIndex: array[1..TARGET_LOOPS] of Integer;
+  LSPt: Integer;
+  a, b: Integer;
+  Running: Boolean;
+
+  procedure DPush(v: Integer);
+  begin
+    if DSPt >= TARGET_STACK then raise Exception.Create('Target data stack overflow');
+    Inc(DSPt); DS[DSPt] := v;
+  end;
+
+  function DPop: Integer;
+  begin
+    if DSPt <= 0 then raise Exception.Create('Target data stack underflow');
+    Result := DS[DSPt]; Dec(DSPt);
+  end;
+
+begin
+  DSPt := 0; CSPt := 0; LSPt := 0; Steps := 0;
+  FillChar(CS, SizeOf(CS), 0);
+
+  (* Seed the target stack from the host data stack (integers only). *)
+  if DSP > TARGET_STACK then raise Exception.Create('Too many target arguments');
+  for IP := 1 to DSP do
+  begin
+    case DStack[IP].VType of
+      ftInteger: DPush(DStack[IP].IntVal);
+      ftDouble:  DPush(Integer(DStack[IP].DIntVal));
+    else
+      raise Exception.Create('RUN-TARGET: integer arguments only');
+    end;
+  end;
+  DSP := 0;
+
+  IP := StartAddr;
+  Running := True;
+  while Running do
+  begin
+    Inc(Steps);
+    if Steps > TARGET_MAX_STEPS then raise Exception.Create('Target execution runaway');
+    if (IP < 0) or (IP + SizeOf(Integer) > TargetHeapPtr) then
+      raise Exception.Create('Target IP out of range');
+
+    Op := ReadTargetCell(IP);
+    Inc(IP, SizeOf(Integer));
+
+    case Op of
+      TOP_EXIT:
+        if CSPt > 0 then begin IP := CS[CSPt]; Dec(CSPt); end
+        else Running := False;
+      TOP_CALL:
+        begin
+          a := ReadTargetCell(IP); Inc(IP, SizeOf(Integer));
+          if CSPt >= TARGET_STACK then raise Exception.Create('Target return stack overflow');
+          Inc(CSPt); CS[CSPt] := IP;
+          IP := a;
+        end;
+      TOP_LIT:
+        begin
+          a := ReadTargetCell(IP); Inc(IP, SizeOf(Integer));
+          DPush(a);
+        end;
+      TOP_ZBRANCH:
+        begin
+          a := ReadTargetCell(IP); Inc(IP, SizeOf(Integer));
+          if DPop = 0 then IP := a;
+        end;
+      TOP_BRANCH:
+        IP := ReadTargetCell(IP);
+      TOP_DUP:  begin a := DPop; DPush(a); DPush(a); end;
+      TOP_DROP: DPop;
+      TOP_SWAP: begin a := DPop; b := DPop; DPush(a); DPush(b); end;
+      TOP_OVER: begin a := DPop; b := DPop; DPush(b); DPush(a); DPush(b); end;
+      TOP_ADD:  begin a := DPop; b := DPop; DPush(b + a); end;
+      TOP_SUB:  begin a := DPop; b := DPop; DPush(b - a); end;
+      TOP_MUL:  begin a := DPop; b := DPop; DPush(b * a); end;
+      TOP_DIV:
+        begin
+          a := DPop; b := DPop;
+          if a = 0 then raise Exception.Create('Target division by zero');
+          DPush(b div a);
+        end;
+      TOP_MOD:
+        begin
+          a := DPop; b := DPop;
+          if a = 0 then raise Exception.Create('Target division by zero');
+          DPush(b mod a);
+        end;
+      TOP_EQ:  begin a := DPop; b := DPop; if b = a then DPush(-1) else DPush(0); end;
+      TOP_LT:  begin a := DPop; b := DPop; if b < a then DPush(-1) else DPush(0); end;
+      TOP_GT:  begin a := DPop; b := DPop; if b > a then DPush(-1) else DPush(0); end;
+      TOP_DOT: Write(DPop, ' ');
+      TOP_CR:  WriteLn;
+      TOP_DO:
+        begin
+          if LSPt >= TARGET_LOOPS then raise Exception.Create('Target loop stack overflow');
+          Inc(LSPt);
+          LIndex[LSPt] := DPop;   (* index on top *)
+          LLimit[LSPt] := DPop;
+        end;
+      TOP_LOOP:
+        begin
+          a := ReadTargetCell(IP); Inc(IP, SizeOf(Integer));
+          if LSPt <= 0 then raise Exception.Create('Target LOOP without DO');
+          Inc(LIndex[LSPt]);
+          if LIndex[LSPt] < LLimit[LSPt] then IP := a
+          else Dec(LSPt);
+        end;
+      TOP_I:
+        begin
+          if LSPt <= 0 then raise Exception.Create('Target I outside loop');
+          DPush(LIndex[LSPt]);
+        end;
+    else
+      raise Exception.Create('Unknown target opcode: ' + IntToStr(Op));
+    end;
+  end;
+
+  (* Return the target data stack to the host. *)
+  for IP := 1 to DSPt do
+    PushD(MakeInt(DS[IP]));
+end;
+
+procedure OpRunTarget; (* RUN-TARGET ( args... target-xt -- results... ) *)
+var
+  v: TForthValue;
+  addr: Integer;
+begin
+  v := PopD;
+  if (v.VType <> ftDataAddr) and (v.VType <> ftInteger) then
+  begin
+    FreeValue(v);
+    raise Exception.Create('RUN-TARGET requires a target execution token');
+  end;
+  if v.VType = ftDataAddr then addr := v.DataAddr else addr := v.IntVal;
+  ExecuteTargetWord(addr);
+end;
+
+procedure OpTargetWords; (* TWORDS ( -- ) list the target dictionary *)
+var
+  curr: PTargetWord;
+begin
+  WriteLn('=== TARGET DICTIONARY ===');
+  curr := TargetDict;
+  while curr <> nil do
+  begin
+    if curr^.IsPrimitive then
+      WriteLn('  ', curr^.Name, '  (primitive op ', curr^.Opcode, ')')
+    else
+      WriteLn('  ', curr^.Name, '  @ $', IntToHex(curr^.Addr, 4));
+    curr := curr^.Prev;
+  end;
+  WriteLn('=========================');
+end;
+
+procedure OpSaveTargetImage; (* SAVE-TARGET ( filename-str -- ) or SAVE-TARGET <name> *)
+var
+  v: TForthValue;
+  FileName: ShortString;
+  F: File;
+  curr: PTargetWord;
+begin
+  if (DSP > 0) and (DStack[DSP].VType = ftString) then
+  begin
+    v := PopD;
+    if v.StrPtr <> nil then FileName := v.StrPtr^ else FileName := '';
+    FreeValue(v);
+  end
+  else
+    FileName := NextRawToken;
+  if FileName = '' then FileName := 'TARGET.BIN';
+
+  AssignFile(F, FileName);
+  {$I-} Rewrite(F, 1); {$I+}
+  if IOResult <> 0 then
+    raise Exception.Create('Failed to create target image file');
+
+  try
+    if TargetHeapPtr > 0 then
+      BlockWrite(F, TargetHeap, TargetHeapPtr);
+  finally
+    CloseFile(F);
+  end;
+
+  WriteLn('Saved ', TargetHeapPtr, ' bytes of target image to "', FileName, '".');
+  WriteLn('=== TARGET SYMBOL MAP ===');
+  curr := TargetDict;
+  while curr <> nil do
+  begin
+    if not curr^.IsPrimitive then
+      WriteLn('  $', IntToHex(curr^.Addr, 4), ' | ', curr^.Name);
+    curr := curr^.Prev;
+  end;
+  WriteLn('=========================');
+end;
+
+procedure OpTargetHeapDump; (* .THEAP ( taddr len -- ) *)
+var
+  vLen, vAddr: TForthValue;
+  StartAddr, LengthVal, EndAddr, RowStart, i: Integer;
+  b: Byte;
+  AsciiStr: ShortString;
+begin
+  vLen := PopD;
+  vAddr := PopD;
+
+  if (vAddr.VType <> ftInteger) and (vAddr.VType <> ftDataAddr) then
+  begin
+    FreeValue(vLen); FreeValue(vAddr);
+    raise Exception.Create('.THEAP requires a target address');
+  end;
+  if vLen.VType <> ftInteger then
+  begin
+    FreeValue(vLen); FreeValue(vAddr);
+    raise Exception.Create('.THEAP requires integer length');
+  end;
+
+  if vAddr.VType = ftDataAddr then StartAddr := vAddr.DataAddr
+  else StartAddr := vAddr.IntVal;
+  LengthVal := vLen.IntVal;
+  FreeValue(vLen);
+  FreeValue(vAddr);
+
+  if (StartAddr < 0) or (StartAddr >= TARGET_SIZE) then
+    raise Exception.Create('Target heap address out of bounds');
+
+  EndAddr := StartAddr + LengthVal;
+  if EndAddr > TARGET_SIZE then EndAddr := TARGET_SIZE;
+
+  WriteLn('=== TARGET HEAP DUMP ($', IntToHex(StartAddr, 4), ' to $', IntToHex(EndAddr - 1, 4), ') ===');
+  RowStart := StartAddr - (StartAddr mod 16);
+  while RowStart < EndAddr do
+  begin
+    Write('$', IntToHex(RowStart, 4), ': ');
+    AsciiStr := '';
+    for i := 0 to 15 do
+    begin
+      if (RowStart + i >= StartAddr) and (RowStart + i < EndAddr) then
+      begin
+        b := TargetHeap[RowStart + i];
+        Write(IntToHex(b, 2), ' ');
+        if (b >= 32) and (b <= 126) then
+          AsciiStr := AsciiStr + Char(b)
+        else
+          AsciiStr := AsciiStr + '.';
+      end
+      else
+      begin
+        Write('   ');
+        AsciiStr := AsciiStr + ' ';
+      end;
+    end;
+    WriteLn('| ', AsciiStr);
+    Inc(RowStart, 16);
+  end;
+  WriteLn('===================================================');
+end;
+
 (* --- Dictionary Initialization --- *)
 
 procedure InitDictionary;
@@ -2546,6 +3141,19 @@ begin
   AddWord('LIST-BLOCK', @OpListBlock);
   AddWord('EDIT-BLOCK', @OpEditBlock);
   AddWord('EVAL-BLOCK', @OpEvaluateBlock);
+
+  (* Metacompiler *)
+  AddWord('T:', @OpTargetColon);
+  AddWord('TCREATE', @OpTargetCreate);
+  AddWord('THERE', @OpTargetHere);
+  AddWord('TALLOT', @OpTargetAllot);
+  AddWord('T,', @OpTargetComma);
+  AddWord('TC,', @OpTargetCComma);
+  AddWord('T''', @OpTargetTick);
+  AddWord('RUN-TARGET', @OpRunTarget);
+  AddWord('TWORDS', @OpTargetWords);
+  AddWord('SAVE-TARGET', @OpSaveTargetImage);
+  AddWord('.THEAP', @OpTargetHeapDump);
 end;
 
 (* --- Token Processing & Parser --- *)
@@ -2560,6 +3168,14 @@ var
   SavedOuterIP: PPWord;
 begin
   if Token = '' then Exit;
+
+  (* In target-compilation mode, every token is cross-compiled into the
+     target image rather than interpreted or compiled in the host. *)
+  if TargetCompiling then
+  begin
+    CompileTargetToken(Token);
+    Exit;
+  end;
 
   if (State = 1) and (CompilingWordName = '') then
   begin
@@ -2710,6 +3326,7 @@ var
 begin
   InitDictionary;
   InitHeap;
+  InitTargetDict;
   WriteLn('Complete Typed Dual-Stack Direct-Threaded Forth Engine Ready.');
   WriteLn('Enter Forth commands (e.g. 10 2.5 + . or : SQUARE DUP * ; 5 SQUARE .)');
   WriteLn('Enter ''BYE'' to quit.');
@@ -2741,6 +3358,7 @@ begin
         (* Reset Return Stack and compilation state *)
         RSP := 0;
         State := 0;
+        TargetCompiling := False;
       end;
     end;
   end;
