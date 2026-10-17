@@ -67,6 +67,18 @@ if ! echo "$NEG" | grep -q 'BADEFFECT-SURVIVED'; then
   STATUS=1
 fi
 
+# Negative test: attaching a method to a SEALED type must be rejected, and the
+# interpreter must recover.
+SEAL=$("$TFC" < "$DIR/sealed.fth")
+if ! echo "$SEAL" | grep -q 'is sealed'; then
+  echo "CHECK FAILED: SEALED did not reject method attachment" >&2
+  STATUS=1
+fi
+if ! echo "$SEAL" | grep -q 'SEALED-SURVIVED'; then
+  echo "CHECK FAILED: interpreter did not recover after a sealed rejection" >&2
+  STATUS=1
+fi
+
 if [ "$STATUS" -eq 0 ]; then
   echo "CHECK PASSED"
 fi

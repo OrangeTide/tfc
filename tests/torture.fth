@@ -345,6 +345,18 @@ M: TBOX .parea DUP .BW SWAP .BH * ;
 OBJECT TPERSON FIELD .PNAME END-OBJECT
 "obj-string" . TPERSON NEW "Ada" OVER .PNAME! DUP .PNAME SWAP DROP "Ada" ?=
 
+\ Inheritance (EXTENDS), .init via NEW, override, and virtual dispatch.
+OBJECT TSHAPE FIELD .SNAME END-OBJECT
+M: TSHAPE .sarea 0 SWAP DROP ;                \ default area, consumes receiver
+M: TSHAPE .scaled DUP .sarea 2 * SWAP DROP ;  \ calls .sarea (dispatches by type)
+OBJECT TCIRC EXTENDS TSHAPE FIELD .CR END-OBJECT
+M: TCIRC .init { r self } r self .CR! "c" self .SNAME! self ;
+M: TCIRC .sarea DUP .CR SWAP .CR * ;          \ override
+"obj-init" . 5 TCIRC NEW DUP .CR SWAP DROP 5 ?=
+"obj-inherit-field" . 5 TCIRC NEW DUP .SNAME SWAP DROP "c" ?=
+"obj-override" . 5 TCIRC NEW DUP .sarea SWAP DROP 25 ?=
+"obj-virtual" . 5 TCIRC NEW DUP .scaled SWAP DROP 50 ?=
+
 \ --- Metacompiler stack-effect checking ---
 \ A ( in -- out ) comment turns on compile-time depth checking; the body must
 \ match the declared effect and every branch/loop must stay balanced.

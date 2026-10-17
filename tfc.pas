@@ -2809,13 +2809,15 @@ begin
   RunMethodImpl(impl);
 end;
 
-(* OBJECT <name> ( -- ) begin a type; also defines <name> as a word pushing the
-   type id, for NEW. *)
+(* OBJECT <name> [EXTENDS <parent>] ( -- ) begin a type; also defines <name> as
+   a word pushing the type id, for NEW.  A child's slots start after the
+   parent's, so parent fields keep their offsets in a child instance and a child
+   handle is valid wherever a parent is expected. *)
 procedure OpObjectDef;
 var
-  nm: ShortString;
+  nm, t, pn: ShortString;
   w: PWord;
-  tid: Integer;
+  tid, parent: Integer;
 begin
   if State = 1 then raise Exception.Create('OBJECT cannot be used in compile mode');
   if CurObjType >= 0 then raise Exception.Create('OBJECT: already defining a type');
@@ -2827,6 +2829,20 @@ begin
   ObjTypes[tid].Parent := -1;
   ObjTypes[tid].SlotCount := 0;
   ObjTypes[tid].Sealed := False;
+
+  t := NextRawToken;
+  if UpperCase(t) = 'EXTENDS' then
+  begin
+    pn := NextRawToken;
+    if pn = '' then raise Exception.Create('OBJECT: EXTENDS requires a parent type');
+    parent := FindObjType(pn);
+    if parent < 0 then raise Exception.Create('OBJECT: unknown parent type ' + pn);
+    ObjTypes[tid].Parent := parent;
+    ObjTypes[tid].SlotCount := ObjTypes[parent].SlotCount;  (* child fields follow *)
+  end
+  else if t <> '' then
+    Dec(ParseIndex);  (* not EXTENDS: put the token back for normal processing *)
+
   w := AddWord(nm, @OpTypeRuntime);
   w^.Param := Pointer(PtrUInt(tid));
   CurObjType := tid;
@@ -2839,11 +2855,14 @@ begin
   CurObjType := -1;
 end;
 
-(* NEW ( typeid -- obj ) allocate a zeroed instance in the object store. *)
+(* NEW ( typeid -- obj ) allocate a zeroed instance in the object store.  If the
+   type (or an ancestor) defines an .init method, run it as ( args ... obj -- obj )
+   so a constructor can take arguments from below the new object. *)
 procedure OpNew;
 var
   v: TForthValue;
-  tid, base, i, slots: Integer;
+  tid, base, i, slots, sidx: Integer;
+  impl: PWord;
 begin
   v := PopD;
   if v.VType <> ftInteger then raise Exception.Create('NEW requires a type');
@@ -2855,6 +2874,27 @@ begin
   for i := 0 to slots - 1 do ObjStore[base + i] := MakeInt(0);
   Inc(ObjStorePtr, slots);
   PushD(MakeObject(tid, base));
+
+  sidx := FindSelectorIndex('.INIT');
+  if sidx >= 0 then
+  begin
+    impl := FindMethod(sidx, tid);
+    if impl <> nil then RunMethodImpl(impl);
+  end;
+end;
+
+(* SEALED <TYPE> ( -- ) forbid further method attachment to a type. *)
+procedure OpSealed;
+var
+  nm: ShortString;
+  tid: Integer;
+begin
+  if State = 1 then raise Exception.Create('SEALED cannot be used in compile mode');
+  nm := NextRawToken;
+  if nm = '' then raise Exception.Create('SEALED requires a type name');
+  tid := FindObjType(nm);
+  if tid < 0 then raise Exception.Create('SEALED: unknown type ' + nm);
+  ObjTypes[tid].Sealed := True;
 end;
 
 (* M: <TYPE> <selector> ... ; define and attach a method. *)
@@ -4444,6 +4484,7 @@ begin
   AddWord('END-OBJECT', @OpEndObject);
   AddWord('NEW', @OpNew);
   AddWord('M:', @OpMethodDef);
+  AddWord('SEALED', @OpSealed);
 
   (* Free-List Heap Allocator *)
   AddWord('ALLOC', @OpAlloc);
