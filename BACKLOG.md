@@ -26,7 +26,12 @@ tinylang-shaped part of tfc (small opcode VM, cross-compile, image, TSEE).
    `( n n -- n )`, and TIF/TELSE/TTHEN/TDO/TLOOP/T; verify balance while
    compiling. Today a malformed target word only fails at RUN-TARGET; this
    catches it at compile time, reusing the branch-mark stack we already keep.
-   **In progress (item #1).**
+   **Done.** A `( in -- out )` comment on a `T:` word turns on a compile-time
+   depth model; each opcode carries a fixed `MinIn`/`Delta` in TARGET_PRIMS;
+   TIF/TELSE/TTHEN and the loops verify balance; T; checks the body against the
+   declaration. Checking is off for undeclared words, so old target code is
+   unaffected. Tested positive (linear, branch, else, DO/LOOP, BEGIN/UNTIL) and
+   negative (tests/badeffect.fth, rejected with recovery).
 
 2. **A Forth prelude loaded at startup.** tinylang bakes its prelude into the
    binary so the kernel boots into a full language. We have INCLUDE and buffer
