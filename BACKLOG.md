@@ -61,11 +61,21 @@ tinylang-shaped part of tfc (small opcode VM, cross-compile, image, TSEE).
   frame and loop indices live on the return stack (same caveat as standard
   Forth quotations).
 - **Homoiconic macros** (`{ ... }` with `$` holes; emit vs splice tiers,
-  tinylang sections 3.3-3.4). The deeper half of the quotations idea: target
-  code as a first-class cell array that user macros transform, so new target
-  control flow needs no Pascal change. Still a real redesign of how the target
-  compiler takes input; not started. Note the host now uses `{ }` for locals
-  and `[: ;]` for quotations, so a macro syntax would need its own delimiters.
+  tinylang sections 3.3-3.4). **Dropped for tfc; belongs to tinylang.** It does
+  not shrink our Pascal core: it would move ~130 lines of working, already
+  effect-checked control-flow builders out of CompileTargetToken while adding a
+  larger compile-time metaprogramming subsystem, and it fights the stack-effect
+  checker, which is coupled to those builders. tinylang gets simplicity from it
+  only because it is self-hosted with a tiny kernel; tfc is a two-language
+  cross-compiler with a large host.
+  Instead we took the cheaper extensibility path: the target compile primitives
+  are exposed as host words, so new target control flow can be hand-assembled
+  in host Forth with no Pascal change. T@ ( taddr -- n ) and T! ( n taddr -- )
+  read and patch target cells; TOPCODE <name> ( -- opcode ) returns an opcode
+  number from the one TARGET_PRIMS table. With the existing THERE / T, / TC, /
+  TALLOT / TCREATE / T' these let host code build target words by hand and roll
+  branches by emitting ZBRANCH/BRANCH and patching with T!. **Done.** The full
+  macro redesign stays out of scope.
 - **Locals (named arguments).** **Done.** `: W { a b } a b + ;` declares
   locals bound right to left from the data stack, referenced by name, and they
   shadow dictionary words. Implemented with host primitives (ENTER-LOCALS,
