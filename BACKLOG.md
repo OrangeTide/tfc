@@ -38,10 +38,12 @@ tinylang-shaped part of tfc (small opcode VM, cross-compile, image, TSEE).
    PRELUDE array in tfc.pas is amalgamated into the binary and compiled by
    LoadPrelude right after the Pascal primitives, so there is no runtime file
    dependency. It currently defines NIP TUCK 2DROP 2DUP ROT -ROT NEGATE 1+ 1-
-   0= 0< 0> <> <= >= ?DUP in Forth. New convenience words go here, not into a
-   new Pascal Op. Still to move/add: CASE/OF/ENDOF and other compiling
-   structures (need immediate words), and anything else currently hand-written
-   in Pascal that reduces to existing primitives.
+   0= 0< 0> <> <= >= ?DUP in Forth, plus CASE/OF/ENDOF/ENDCASE. New convenience
+   words go here, not into a new Pascal Op. CASE required new host primitives:
+   IMMEDIATE, POSTPONE, and BEGIN/WHILE/REPEAT, and IF/ELSE/THEN now keep their
+   compile-time marks on the data stack (so a POSTPONEd mark survives an
+   immediate colon word's own return). Still available to move: anything else
+   currently hand-written in Pascal that reduces to existing primitives.
 
 3. **Narrow storage vs promoting arithmetic** (their section 4.3) is already
    what our rank-based promotion does (Integer < Double < Real). Validation,
