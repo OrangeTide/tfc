@@ -655,30 +655,33 @@ end;
 
 (* --- Advanced Math Primitives --- *)
 
+(* Coerce a numeric value to Real for transcendental math.  Accepts all three
+   numeric types; raises for anything else. *)
+function AsReal(const v: TForthValue; const op: ShortString): Real;
+begin
+  case v.VType of
+    ftInteger: Result := v.IntVal;
+    ftDouble:  Result := v.DIntVal;
+    ftReal:    Result := v.RealVal;
+  else
+    raise Exception.Create(op + ' requires a numeric argument');
+  end;
+end;
+
 procedure OpSin;
 var
   v: TForthValue;
-  r: Real;
 begin
   v := PopD;
-  if v.VType = ftInteger then r := v.IntVal
-  else if v.VType = ftReal then r := v.RealVal
-  else raise Exception.Create('SIN requires numeric argument');
-  FreeValue(v);
-  PushD(MakeReal(Sin(r)));
+  PushD(MakeReal(Sin(AsReal(v, 'SIN'))));
 end;
 
 procedure OpCos;
 var
   v: TForthValue;
-  r: Real;
 begin
   v := PopD;
-  if v.VType = ftInteger then r := v.IntVal
-  else if v.VType = ftReal then r := v.RealVal
-  else raise Exception.Create('COS requires numeric argument');
-  FreeValue(v);
-  PushD(MakeReal(Cos(r)));
+  PushD(MakeReal(Cos(AsReal(v, 'COS'))));
 end;
 
 procedure OpSqrt;
@@ -687,31 +690,17 @@ var
   r: Real;
 begin
   v := PopD;
-  if v.VType = ftInteger then r := v.IntVal
-  else if v.VType = ftReal then r := v.RealVal
-  else raise Exception.Create('SQRT requires numeric argument');
-
+  r := AsReal(v, 'SQRT');
   if r < 0 then raise Exception.Create('SQRT argument cannot be negative');
-  FreeValue(v);
   PushD(MakeReal(Sqrt(r)));
 end;
 
 procedure OpPow;
 var
   vBase, vExp: TForthValue;
-  b, e: Real;
 begin
   vExp := PopD; vBase := PopD;
-  if vBase.VType = ftInteger then b := vBase.IntVal
-  else if vBase.VType = ftReal then b := vBase.RealVal
-  else raise Exception.Create('POW base must be numeric');
-
-  if vExp.VType = ftInteger then e := vExp.IntVal
-  else if vExp.VType = ftReal then e := vExp.RealVal
-  else raise Exception.Create('POW exponent must be numeric');
-
-  FreeValue(vBase); FreeValue(vExp);
-  PushD(MakeReal(Power(b, e)));
+  PushD(MakeReal(Power(AsReal(vBase, 'POW'), AsReal(vExp, 'POW'))));
 end;
 
 (* --- Stack Operations --- *)
