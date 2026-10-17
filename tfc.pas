@@ -67,6 +67,8 @@ const
   TARGET_STACK = 256;
   TARGET_LOOPS = 64;
   TARGET_MAX_STEPS = 10000000;
+  TARGET_MAGIC = $54434654;  (* 'TFCT' image signature *)
+  TARGET_VERSION = 1;
 
   TOP_EXIT    = 0;   (* return from word *)
   TOP_CALL    = 1;   (* +addr: call target colon word *)
@@ -2911,14 +2913,29 @@ begin
   WriteLn('=========================');
 end;
 
+(* Image file layout (little-endian 32-bit cells):
+     magic, version, codeSize, symCount,
+     <codeSize bytes of TargetHeap>,
+     then symCount colon-word entries: nameLen byte, name bytes, addr cell.
+   Primitives are not stored; they are rebuilt by InitTargetDict on load. *)
 procedure OpSaveTargetImage; (* SAVE-TARGET ( filename-str -- ) or SAVE-TARGET <name> *)
 var
   FileName: ShortString;
   F: File;
   curr: PTargetWord;
+  magic, ver, codeSize, symCount, addr: Integer;
+  nameLen: Byte;
 begin
   FileName := FileNameArg;
   if FileName = '' then FileName := 'TARGET.BIN';
+
+  symCount := 0;
+  curr := TargetDict;
+  while curr <> nil do
+  begin
+    if not curr^.IsPrimitive then Inc(symCount);
+    curr := curr^.Prev;
+  end;
 
   AssignFile(F, FileName);
   {$I-} Rewrite(F, 1); {$I+}
@@ -2926,22 +2943,86 @@ begin
     raise Exception.Create('Failed to create target image file');
 
   try
-    if TargetHeapPtr > 0 then
-      BlockWrite(F, TargetHeap, TargetHeapPtr);
+    magic := TARGET_MAGIC;   BlockWrite(F, magic, SizeOf(Integer));
+    ver := TARGET_VERSION;   BlockWrite(F, ver, SizeOf(Integer));
+    codeSize := TargetHeapPtr; BlockWrite(F, codeSize, SizeOf(Integer));
+    BlockWrite(F, symCount, SizeOf(Integer));
+    if codeSize > 0 then BlockWrite(F, TargetHeap, codeSize);
+
+    curr := TargetDict;
+    while curr <> nil do
+    begin
+      if not curr^.IsPrimitive then
+      begin
+        nameLen := Length(curr^.Name);
+        BlockWrite(F, nameLen, 1);
+        if nameLen > 0 then BlockWrite(F, curr^.Name[1], nameLen);
+        addr := curr^.Addr;
+        BlockWrite(F, addr, SizeOf(Integer));
+      end;
+      curr := curr^.Prev;
+    end;
   finally
     CloseFile(F);
   end;
 
-  WriteLn('Saved ', TargetHeapPtr, ' bytes of target image to "', FileName, '".');
-  WriteLn('=== TARGET SYMBOL MAP ===');
-  curr := TargetDict;
-  while curr <> nil do
-  begin
-    if not curr^.IsPrimitive then
-      WriteLn('  $', IntToHex(curr^.Addr, 4), ' | ', curr^.Name);
-    curr := curr^.Prev;
+  WriteLn('Saved ', TargetHeapPtr, ' bytes and ', symCount, ' symbol(s) to "', FileName, '".');
+end;
+
+procedure OpLoadTargetImage; (* LOAD-TARGET ( filename-str -- ) or LOAD-TARGET <name> *)
+var
+  FileName, nm: ShortString;
+  F: File;
+  magic, ver, codeSize, symCount, addr, i, got: Integer;
+  nameLen: Byte;
+  tmp: PTargetWord;
+begin
+  FileName := FileNameArg;
+  if Trim(FileName) = '' then raise Exception.Create('LOAD-TARGET requires a filename');
+  if not FileExists(FileName) then raise Exception.Create('File not found: ' + FileName);
+
+  AssignFile(F, FileName);
+  {$I-} Reset(F, 1); {$I+}
+  if IOResult <> 0 then raise Exception.Create('Failed to open target image file');
+
+  try
+    BlockRead(F, magic, SizeOf(Integer), got);
+    if (got <> SizeOf(Integer)) or (magic <> TARGET_MAGIC) then
+      raise Exception.Create('Not a TFC target image: ' + FileName);
+    BlockRead(F, ver, SizeOf(Integer));
+    if ver <> TARGET_VERSION then
+      raise Exception.Create('Unsupported target image version');
+    BlockRead(F, codeSize, SizeOf(Integer));
+    BlockRead(F, symCount, SizeOf(Integer));
+    if (codeSize < 0) or (codeSize > TARGET_SIZE) then
+      raise Exception.Create('Corrupt target image (bad code size)');
+
+    if codeSize > 0 then BlockRead(F, TargetHeap, codeSize, got);
+    TargetHeapPtr := codeSize;
+
+    (* Replace the target dictionary: discard the old one, rebuild the
+       primitives, then add the saved colon words. *)
+    while TargetDict <> nil do
+    begin
+      tmp := TargetDict;
+      TargetDict := TargetDict^.Prev;
+      Dispose(tmp);
+    end;
+    InitTargetDict;
+
+    for i := 1 to symCount do
+    begin
+      BlockRead(F, nameLen, 1);
+      SetLength(nm, nameLen);
+      if nameLen > 0 then BlockRead(F, nm[1], nameLen);
+      BlockRead(F, addr, SizeOf(Integer));
+      AddTargetColon(nm, addr);
+    end;
+  finally
+    CloseFile(F);
   end;
-  WriteLn('=========================');
+
+  WriteLn('Loaded ', codeSize, ' bytes and ', symCount, ' symbol(s) from "', FileName, '".');
 end;
 
 procedure OpTargetHeapDump; (* .THEAP ( taddr len -- ) *)
@@ -3139,6 +3220,7 @@ begin
   AddWord('RUN-TARGET', @OpRunTarget);
   AddWord('TWORDS', @OpTargetWords);
   AddWord('SAVE-TARGET', @OpSaveTargetImage);
+  AddWord('LOAD-TARGET', @OpLoadTargetImage);
   AddWord('.THEAP', @OpTargetHeapDump);
 end;
 

@@ -184,6 +184,8 @@ T: TCOUNT TBEGIN 1 - DUP 0 = TUNTIL T;
 TWORDS
 0 64 .THEAP
 "tests/torture.tgt" SAVE-TARGET
+"tests/torture.tgt" LOAD-TARGET
+"mc-reload" . 5 T' SQUARE RUN-TARGET 25 ?=
 
 "TORTURE-COMPLETE" .
 .S
