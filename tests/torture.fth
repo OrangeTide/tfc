@@ -344,6 +344,16 @@ TCREATE HABS
 \ T@ reads back an emitted cell: the first opcode of HABS is DUP.
 "mc-tfetch" . T' HABS T@ TOPCODE DUP ?=
 
+\ --- User-defined target control flow (target macros) ---
+\ MIF/MTHEN are ordinary host words that emit target code; TMACRO lets them run
+\ inside a T: definition, so new control flow needs no Pascal change. MABS uses
+\ them and must behave exactly like the built-in TIF/TTHEN version.
+: MIF TOPCODE ZBRANCH T, THERE 0 T, ; TMACRO
+: MTHEN THERE SWAP T! ; TMACRO
+T: MABS DUP 0 < MIF 0 SWAP - MTHEN T;
+"mc-macro-neg" . -7 1 T' MABS RUN-TARGET 7 ?=
+"mc-macro-pos" . 9 1 T' MABS RUN-TARGET 9 ?=
+
 "TORTURE-COMPLETE" .
 .S
 BYE

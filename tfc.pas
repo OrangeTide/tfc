@@ -37,6 +37,7 @@ type
     Code: TWordProc;
     Param: Pointer;       (* Pointer to compiled array of PWord (for colon words) *)
     IsImmediate: Boolean;
+    IsTargetMacro: Boolean; (* runs during target compilation to emit target code *)
   end;
 
   PWordList = ^TWordList;
@@ -451,6 +452,7 @@ begin
   w^.Code := Code;
   w^.Param := nil;
   w^.IsImmediate := IsImm;
+  w^.IsTargetMacro := False;
   w^.Prev := CurrentWordList^.Head;
   CurrentWordList^.Head := w;
   Result := w;
@@ -1670,6 +1672,7 @@ begin
   w^.Code := @OpDoCol;
   w^.Param := CodeArray;
   w^.IsImmediate := False;
+  w^.IsTargetMacro := False;
   w^.Prev := nil;
   Result := w;
 end;
@@ -1791,6 +1794,15 @@ procedure OpImmediate;
 begin
   if CurrentWordList^.Head <> nil then
     CurrentWordList^.Head^.IsImmediate := True;
+end;
+
+(* TMACRO: mark the most recently defined word as a target macro, so it runs
+   during target compilation (inside T: ... ;) to emit target code, instead of
+   being rejected as an unknown target word. *)
+procedure OpTargetMacro;
+begin
+  if CurrentWordList^.Head <> nil then
+    CurrentWordList^.Head^.IsTargetMacro := True;
 end;
 
 (* (RUN-IMM): the compiled behaviour of POSTPONE for an immediate word.  The
@@ -3020,9 +3032,12 @@ end;
 procedure CompileTargetToken(Token: ShortString);
 var
   w: PTargetWord;
+  hw: PWord;
   U, nm, t: ShortString;
   n, p, nin, nout: Integer;
   seenDash: Boolean;
+  mCode: array[0..1] of PWord;
+  mSavedIP: PPWord;
 begin
   (* A "..." literal compiles a print-string (case preserved). *)
   if (Length(Token) >= 2) and (Token[1] = '"') and (Token[Length(Token)] = '"') then
@@ -3248,6 +3263,25 @@ begin
     Exit;
   end;
 
+  (* User target macro: a host word that emits target code during compilation,
+     extending the target compiler without Pascal changes.  It runs now, using
+     the exposed primitives (T, / T! / TOPCODE / THERE), and keeps its own
+     patch marks on the host data stack, like the built-in TIF/TTHEN. *)
+  hw := FindWord(U);
+  if (hw <> nil) and hw^.IsTargetMacro then
+  begin
+    if TCActive then
+      raise Exception.Create('target macro ' + hw^.Name +
+        ' cannot be used in an effect-checked word');
+    mSavedIP := IP;
+    mCode[0] := hw;
+    mCode[1] := nil;
+    IP := @mCode[0];
+    ExecuteEngine;
+    IP := mSavedIP;
+    Exit;
+  end;
+
   raise Exception.Create('Unknown target word: ' + Token);
 end;
 
@@ -3419,24 +3453,37 @@ begin
   PatchTargetCell(addr, val);
 end;
 
-(* TOPCODE <name> ( -- opcode ): push a target opcode number by mnemonic, drawn
+(* TOPCODE <name> ( -- opcode ): the target opcode number for a mnemonic, drawn
    from the one TARGET_PRIMS table.  Lets host code hand-assemble target words
-   and roll new control flow with T, and T! instead of needing Pascal. *)
+   and roll new control flow with T, and T! instead of needing Pascal.
+   Immediate and State-aware so it also works inside a colon definition (a
+   target macro's body): there it compiles the number as a literal, like [']. *)
 procedure OpTargetOpcode;
 var
   nm, U: ShortString;
-  i: Integer;
+  i, op: Integer;
+  ValPtr: PForthValue;
 begin
   nm := NextRawToken;
   if nm = '' then raise Exception.Create('TOPCODE requires an opcode name');
   U := UpperCase(nm);
+  op := -1;
   for i := Low(TARGET_PRIMS) to High(TARGET_PRIMS) do
     if UpperCase(TARGET_PRIMS[i].Mnem) = U then
     begin
-      PushD(MakeInt(TARGET_PRIMS[i].Opcode));
-      Exit;
+      op := TARGET_PRIMS[i].Opcode;
+      Break;
     end;
-  raise Exception.Create('Unknown target opcode: ' + nm);
+  if op < 0 then raise Exception.Create('Unknown target opcode: ' + nm);
+  if State = 1 then
+  begin
+    New(ValPtr);
+    ValPtr^ := MakeInt(op);
+    CompileBuffer[CompilePtr] := pLit; Inc(CompilePtr);
+    CompileBuffer[CompilePtr] := PWord(ValPtr); Inc(CompilePtr);
+  end
+  else
+    PushD(MakeInt(op));
 end;
 
 procedure OpTargetTick; (* T' <name> ( -- target-xt ) *)
@@ -3999,6 +4046,7 @@ begin
   AddWord('WHILE', @OpWhile, True);
   AddWord('REPEAT', @OpRepeat, True);
   AddWord('IMMEDIATE', @OpImmediate);
+  AddWord('TMACRO', @OpTargetMacro);
   AddWord('POSTPONE', @OpPostpone, True);
   AddWord('{', @OpLocalsStart, True);
   AddWord('[:', @OpQuoteStart, True);
@@ -4065,7 +4113,7 @@ begin
   AddWord('TC,', @OpTargetCComma);
   AddWord('T@', @OpTargetFetch);
   AddWord('T!', @OpTargetStore);
-  AddWord('TOPCODE', @OpTargetOpcode);
+  AddWord('TOPCODE', @OpTargetOpcode, True);
   AddWord('T''', @OpTargetTick);
   AddWord('RUN-TARGET', @OpRunTarget);
   AddWord('TWORDS', @OpTargetWords);
