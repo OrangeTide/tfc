@@ -270,6 +270,22 @@ TSEE CUBE
 : WRSUM 0 SWAP BEGIN DUP WHILE DUP >R + R> 1 - REPEAT DROP ;
 "while-sum" . 5 WRSUM 15 ?=
 
+\ --- Recursion (RECURSE) ---
+\ RECURSE calls the word being defined; a name in the body still binds to any
+\ earlier definition.
+: RFACT DUP 2 < IF DROP 1 ELSE DUP 1 - RECURSE * THEN ;
+"rec-fact" . 5 RFACT 120 ?=
+"rec-fact0" . 0 RFACT 1 ?=
+: RFIB DUP 2 < IF ELSE DUP 1 - RECURSE SWAP 2 - RECURSE + THEN ;
+"rec-fib" . 10 RFIB 55 ?=
+\ RECURSE with locals: each call gets its own frame.
+: RFACTL { n } n 2 < IF 1 ELSE n n 1 - RECURSE * THEN ;
+"rec-locals" . 6 RFACTL 720 ?=
+\ A name in a redefinition's body refers to the previous definition, not itself.
+: RX 1 ;
+: RX RX 10 + ;
+"rec-prevdef" . RX 11 ?=
+
 \ --- Locals (named arguments) ---
 \ Locals bind right to left from the data stack, then reference by name.
 : AVG { a b } a b + 2 / ;

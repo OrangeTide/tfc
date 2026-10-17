@@ -89,9 +89,8 @@ tinylang-shaped part of tfc (small opcode VM, cross-compile, image, TSEE).
   shadow dictionary words. Implemented with host primitives (ENTER-LOCALS,
   EXIT-LOCALS, PUSH-LOCAL) over a dedicated locals-frame stack that saves the
   caller's base, so nested calls each get their own frame. The frame is torn
-  down at `;` and reset on error. Note: self-recursion of any word (locals or
-  not) is still unsupported, since a word is added to the dictionary only at
-  `;`; that is a separate item if wanted.
+  down at `;` and reset on error. Recursion: use RECURSE (see below); it works
+  with locals, each call getting its own frame.
 - **Records.** **Done.** STRUCT / FIELD / END-STRUCT: each FIELD is an
   `( addr -- addr+offset )` one-cell accessor and END-STRUCT names a size
   constant for ALLOC. Implemented as Pascal defining words (like
@@ -101,6 +100,10 @@ tinylang-shaped part of tfc (small opcode VM, cross-compile, image, TSEE).
   (VOCABULARY / ALSO / ONLY / DEFINITIONS / ORDER). Like item #3, this is
   validation rather than new work unless we want module-scoped imports beyond
   what the search order already gives.
+- **Recursion (RECURSE).** **Done.** An immediate RECURSE compiles a call to
+  the word being defined. The word's PWord is created (unlinked) on first
+  RECURSE and reused at `;`, so a name in the body still resolves to any earlier
+  definition (standard Forth redefinition semantics). Works with locals.
 - **CREATE/DOES>** (not a tinylang item, but the general enabler). Would let
   records and other defining words move into the prelude instead of Pascal.
   Intricate in a direct-threaded engine; worth it only if we want several more

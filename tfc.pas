@@ -315,6 +315,12 @@ var
   CompLocalCount: Integer = 0;
   UsesLocals: Boolean = False;
 
+  (* The word currently being compiled, created early only if RECURSE needs a
+     reference to it, then reused and linked at `;`.  Not in the dictionary
+     while compiling, so a name in the body still resolves to any previous
+     definition. *)
+  pCurrentDef: PWord = nil;
+
   (* Quotations [: ... ;] compile an anonymous word inside the current buffer,
      then lift it out.  The save stack lets them nest. *)
   QStack: array[0..15] of record
@@ -1600,6 +1606,7 @@ begin
   CompilingWordName := '';
   CompLocalCount := 0;
   UsesLocals := False;
+  pCurrentDef := nil;
 end;
 
 procedure OpSemicolon;
@@ -1630,10 +1637,42 @@ begin
       PWord(PByte(CodeArray) + idx * SizeOf(PWord));
   end;
 
-  NewW := AddWord(CompilingWordName, @OpDoCol);
-  NewW^.Param := CodeArray;
+  if pCurrentDef <> nil then
+  begin
+    (* RECURSE already created and referenced this word; finish and link it. *)
+    pCurrentDef^.Name := UpperCase(CompilingWordName);
+    pCurrentDef^.Param := CodeArray;
+    pCurrentDef^.Prev := CurrentWordList^.Head;
+    CurrentWordList^.Head := pCurrentDef;
+    pCurrentDef := nil;
+  end
+  else
+  begin
+    NewW := AddWord(CompilingWordName, @OpDoCol);
+    NewW^.Param := CodeArray;
+  end;
 
   State := 0;
+end;
+
+(* RECURSE: compile a call to the word currently being defined.  The word is
+   created (but not linked) on first use, so a name in the body still refers to
+   an earlier definition; this is the only way to call the new word itself. *)
+procedure OpRecurse;
+begin
+  if State <> 1 then raise Exception.Create('RECURSE only allowed in compilation mode');
+  if CompilingWordName = '' then raise Exception.Create('RECURSE: no word being defined');
+  if pCurrentDef = nil then
+  begin
+    New(pCurrentDef);
+    pCurrentDef^.Name := UpperCase(CompilingWordName);
+    pCurrentDef^.Code := @OpDoCol;
+    pCurrentDef^.Param := nil;
+    pCurrentDef^.IsImmediate := False;
+    pCurrentDef^.IsTargetMacro := False;
+    pCurrentDef^.Prev := nil;
+  end;
+  CompileBuffer[CompilePtr] := pCurrentDef; Inc(CompilePtr);
 end;
 
 (* --- Quotations [: ... ;] --- *)
@@ -4047,6 +4086,7 @@ begin
   AddWord('REPEAT', @OpRepeat, True);
   AddWord('IMMEDIATE', @OpImmediate);
   AddWord('TMACRO', @OpTargetMacro);
+  AddWord('RECURSE', @OpRecurse, True);
   AddWord('POSTPONE', @OpPostpone, True);
   AddWord('{', @OpLocalsStart, True);
   AddWord('[:', @OpQuoteStart, True);
@@ -4408,6 +4448,7 @@ begin
         LBSP := 0;
         LocalBase := 0;
         QSP := 0;
+        pCurrentDef := nil;
       end;
     end;
   end;
