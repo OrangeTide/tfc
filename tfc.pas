@@ -1560,6 +1560,55 @@ begin
   WriteLn('=========================================');
 end;
 
+procedure OpInspectReturnStack; (* .RTYPES ( -- ) *)
+var
+  i: Integer;
+  TypeName: ShortString;
+  RawAddr: PtruInt;
+begin
+  WriteLn('=== RETURN STACK INSPECTION ===');
+  WriteLn('R-Depth (RSP): ', RSP);
+
+  if RSP = 0 then
+  begin
+    WriteLn('<empty>');
+    WriteLn('===============================');
+    Exit;
+  end;
+
+  for i := RSP downto 1 do
+  begin
+    RawAddr := PtruInt(@RStack[i]);
+
+    case RStack[i].VType of
+      ftInteger:
+        if RStack[i].IntVal = CATCH_MARKER then
+          TypeName := '[CATCH FRAME]'
+        else
+          TypeName := 'ftInteger   ';
+      ftCodeAddr: TypeName := 'ftCodeAddr  ';
+      ftDataAddr: TypeName := 'ftDataAddr  ';
+    else
+      TypeName := 'ftUnknown   ';
+    end;
+
+    Write('RSlot [', i:2, '] @ $', IntToHex(RawAddr, 8), ' | Type: ', TypeName, ' | Value: ');
+
+    case RStack[i].VType of
+      ftInteger:
+        if RStack[i].IntVal = CATCH_MARKER then
+          WriteLn('Sentinel [CATCH Active]')
+        else
+          WriteLn(RStack[i].IntVal);
+      ftCodeAddr: WriteLn('CodePtr: $', IntToHex(PtruInt(RStack[i].CodeAddr), 8));
+      ftDataAddr: WriteLn('HeapOffset: $', IntToHex(RStack[i].DataAddr, 4));
+    else
+      WriteLn('<raw value>');
+    end;
+  end;
+  WriteLn('===============================');
+end;
+
 (* --- Comments --- *)
 
 procedure OpLineComment; (* \ ... end of line *)
@@ -2215,6 +2264,8 @@ begin
   (* Debugging & Inspection *)
   AddWord('.TYPES', @OpInspectStack);
   AddWord('INSPECT-STACK', @OpInspectStack);
+  AddWord('.RTYPES', @OpInspectReturnStack);
+  AddWord('INSPECT-RSTACK', @OpInspectReturnStack);
   AddWord('WORDS', @OpWords);
   AddWord('VLIST', @OpWords);
   AddWord('DUMP', @OpDump);

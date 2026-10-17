@@ -123,6 +123,7 @@ VARIABLE COUNTER
 
 \ --- Stack inspector (non-destructive) ---
 "inspect" . 1 2 3 .TYPES + + 6 ?=
+"rinspect" . 5 >R .RTYPES R> 5 ?=
 \ WORDS alone lists everything; WORDS <prefix> consumes the next token as a filter.
 WORDS
 WORDS DUP
