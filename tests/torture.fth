@@ -289,6 +289,16 @@ TSEE CUBE
 : GREET { name } "Hi, " name + ;
 "loc-string" . "Jon" GREET "Hi, Jon" ?=
 
+\ --- Records (STRUCT / FIELD / END-STRUCT) ---
+\ Each FIELD is an ( addr -- addr+offset ) accessor; END-STRUCT names the size.
+STRUCT FIELD PX FIELD PY END-STRUCT POINT
+"rec-size" . POINT 8 ?=
+: POINT-SUM POINT ALLOC { p } 3 p PX ! 4 p PY ! p PX @ p PY @ + p FREE ;
+"rec-use" . POINT-SUM 7 ?=
+STRUCT FIELD TA FIELD TB FIELD TC END-STRUCT TRIPLE
+: TRIPLE-SUM TRIPLE ALLOC { r } 10 r TA ! 20 r TB ! 30 r TC ! r TA @ r TB @ r TC @ + + r FREE ;
+"rec-triple" . TRIPLE-SUM 60 ?=
+
 \ --- Metacompiler stack-effect checking ---
 \ A ( in -- out ) comment turns on compile-time depth checking; the body must
 \ match the declared effect and every branch/loop must stay balanced.

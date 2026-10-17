@@ -246,6 +246,9 @@ var
   (* Chain of named heap allocations, most recent first *)
   HeapSymbols: PHeapSymbol = nil;
 
+  (* Running size of the record currently being described by STRUCT/FIELD. *)
+  StructOffset: Integer = 0;
+
   (* Current screen block editor state *)
   CurrentBlockData: TBlockData;
   CurrentBlockNum: Integer = 1;
@@ -2359,6 +2362,68 @@ begin
   RegisterHeapSymbol(Name, addr, sz, ftInteger);
 end;
 
+(* --- Records (STRUCT / FIELD / END-STRUCT) --- *)
+
+(* Runtime for a FIELD word: add the field's byte offset to a base address.
+   ( addr -- addr+offset ).  Accepts a data address or a plain integer base. *)
+procedure OpFieldRuntime;
+var
+  v: TForthValue;
+  base: Integer;
+begin
+  v := PopD;
+  if v.VType = ftDataAddr then base := v.DataAddr
+  else if v.VType = ftInteger then base := v.IntVal
+  else
+  begin
+    FreeValue(v);
+    raise Exception.Create('field accessor requires an address');
+  end;
+  PushD(MakeDataAddr(base + Integer(PtrUInt(W^.Param))));
+end;
+
+(* Runtime for the END-STRUCT size word: push the record's total byte size. *)
+procedure OpStructSizeRuntime;
+begin
+  PushD(MakeInt(Integer(PtrUInt(W^.Param))));
+end;
+
+(* STRUCT ( -- ) begin describing a record; fields start at offset 0. *)
+procedure OpStruct;
+begin
+  if State = 1 then raise Exception.Create('STRUCT cannot be used in compile mode');
+  StructOffset := 0;
+end;
+
+(* FIELD <name> ( -- ) define a one-cell field accessor at the current offset,
+   then advance the offset by one cell. *)
+procedure OpField;
+var
+  Name: ShortString;
+  w: PWord;
+begin
+  if State = 1 then raise Exception.Create('FIELD cannot be used in compile mode');
+  Name := NextRawToken;
+  if Name = '' then raise Exception.Create('FIELD: expected a name');
+  w := AddWord(Name, @OpFieldRuntime);
+  w^.Param := Pointer(PtrUInt(StructOffset));
+  Inc(StructOffset, SizeOf(Integer));
+end;
+
+(* END-STRUCT <name> ( -- ) define <name> as a constant pushing the record
+   size, for use with ALLOC. *)
+procedure OpEndStruct;
+var
+  Name: ShortString;
+  w: PWord;
+begin
+  if State = 1 then raise Exception.Create('END-STRUCT cannot be used in compile mode');
+  Name := NextRawToken;
+  if Name = '' then raise Exception.Create('END-STRUCT: expected a name');
+  w := AddWord(Name, @OpStructSizeRuntime);
+  w^.Param := Pointer(PtrUInt(StructOffset));
+end;
+
 procedure OpVars; (* .VARS ( -- ) *)
 var
   sym: PHeapSymbol;
@@ -3806,6 +3871,11 @@ begin
   AddWord('BUFFER:', @OpBuffer);
   AddWord('.VARS', @OpVars);
   AddWord('VARS', @OpVars);
+
+  (* Records *)
+  AddWord('STRUCT', @OpStruct);
+  AddWord('FIELD', @OpField);
+  AddWord('END-STRUCT', @OpEndStruct);
 
   (* Free-List Heap Allocator *)
   AddWord('ALLOC', @OpAlloc);

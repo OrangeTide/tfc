@@ -57,8 +57,26 @@ tinylang-shaped part of tfc (small opcode VM, cross-compile, image, TSEE).
   transform, so new target control flow needs no Pascal change. The natural
   long-term direction for the metacompiler, but a real redesign of how the
   target compiler takes input.
-- **Records, locals, modules** - all prelude macros in tinylang; new features
-  in tfc. Locals (named arguments) is the most broadly useful.
+- **Locals (named arguments).** **Done.** `: W { a b } a b + ;` declares
+  locals bound right to left from the data stack, referenced by name, and they
+  shadow dictionary words. Implemented with host primitives (ENTER-LOCALS,
+  EXIT-LOCALS, PUSH-LOCAL) over a dedicated locals-frame stack that saves the
+  caller's base, so nested calls each get their own frame. The frame is torn
+  down at `;` and reset on error. Note: self-recursion of any word (locals or
+  not) is still unsupported, since a word is added to the dictionary only at
+  `;`; that is a separate item if wanted.
+- **Records.** Next most useful. A STRUCT / FIELD / END-STRUCT trio of defining
+  words: each FIELD becomes an `( addr -- addr+offset )` accessor and
+  END-STRUCT a size constant for ALLOC. Buildable now as Pascal defining words
+  (like VARIABLE/BUFFER:) without needing CREATE/DOES>.
+- **Modules.** Essentially already provided by the existing vocabulary words
+  (VOCABULARY / ALSO / ONLY / DEFINITIONS / ORDER). Like item #3, this is
+  validation rather than new work unless we want module-scoped imports beyond
+  what the search order already gives.
+- **CREATE/DOES>** (not a tinylang item, but the general enabler). Would let
+  records and other defining words move into the prelude instead of Pascal.
+  Intricate in a direct-threaded engine; worth it only if we want several more
+  defining words.
 
 ### Skip
 
