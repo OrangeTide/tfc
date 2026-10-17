@@ -1,7 +1,7 @@
 program TypedForthCalculator;
 
 {$IFDEF FPC}
-  {$MODE DELPHI}
+  {$MODE OBJFPC}
 {$ENDIF}
 
 {$H-} (* Ensure shortstring standard compatibility *)
@@ -1049,7 +1049,7 @@ begin
 
   if w <> nil then
   begin
-    if @w^.Code = @OpDoCol then
+    if w^.Code = @OpDoCol then
     begin
       PushR(MakeCodeAddr(IP));
       IP := PPWord(w^.Param);
@@ -1163,7 +1163,7 @@ begin
   VocabName := NextRawToken;
   if VocabName = '' then raise Exception.Create('VOCABULARY: expected a name');
   wl := CreateWordList(VocabName);
-  w := AddWord(VocabName, OpVocabRuntime);
+  w := AddWord(VocabName, @OpVocabRuntime);
   w^.Param := wl;
 end;
 
@@ -1209,7 +1209,7 @@ begin
       PWord(PByte(CodeArray) + idx * SizeOf(PWord));
   end;
 
-  NewW := AddWord(CompilingWordName, OpDoCol);
+  NewW := AddWord(CompilingWordName, @OpDoCol);
   NewW^.Param := CodeArray;
 
   State := 0;
@@ -1288,103 +1288,103 @@ begin
   SearchOrderCount := 1;
   SearchOrder[1] := ForthWordList;
 
-  AddWord('(DOCOL)', OpDoCol);
-  pExit         := AddWord('EXIT', OpExit);
-  pLit          := AddWord('(LIT)', OpLit);
-  pBranch       := AddWord('(BRANCH)', OpBranch);
-  p0Branch      := AddWord('(0BRANCH)', Op0Branch);
-  pDo           := AddWord('(DO)', OpDo);
-  pLoop         := AddWord('(LOOP)', OpLoop);
-  pCatchSuccess := AddWord('(CATCH-SUCCESS)', OpCatchSuccess);
+  AddWord('(DOCOL)', @OpDoCol);
+  pExit         := AddWord('EXIT', @OpExit);
+  pLit          := AddWord('(LIT)', @OpLit);
+  pBranch       := AddWord('(BRANCH)', @OpBranch);
+  p0Branch      := AddWord('(0BRANCH)', @Op0Branch);
+  pDo           := AddWord('(DO)', @OpDo);
+  pLoop         := AddWord('(LOOP)', @OpLoop);
+  pCatchSuccess := AddWord('(CATCH-SUCCESS)', @OpCatchSuccess);
 
   (* Stack Shuffling *)
-  AddWord('DROP', OpDrop);
-  AddWord('DUP', OpDup);
-  AddWord('SWAP', OpSwap);
-  AddWord('OVER', OpOver);
-  AddWord('PICK', OpPick);
-  AddWord('ROLL', OpRoll);
-  AddWord('>R', OpToR);
-  AddWord('R>', OpRFrom);
-  AddWord('R@', OpRFetch);
+  AddWord('DROP', @OpDrop);
+  AddWord('DUP', @OpDup);
+  AddWord('SWAP', @OpSwap);
+  AddWord('OVER', @OpOver);
+  AddWord('PICK', @OpPick);
+  AddWord('ROLL', @OpRoll);
+  AddWord('>R', @OpToR);
+  AddWord('R>', @OpRFrom);
+  AddWord('R@', @OpRFetch);
 
   (* Math & Logic *)
-  AddWord('+', OpAdd);
-  AddWord('-', OpSub);
-  AddWord('*', OpMul);
-  AddWord('/', OpDiv);
-  AddWord('MOD', OpMod);
-  AddWord('=', OpEqual);
-  AddWord('<', OpLessThan);
-  AddWord('>', OpGreaterThan);
+  AddWord('+', @OpAdd);
+  AddWord('-', @OpSub);
+  AddWord('*', @OpMul);
+  AddWord('/', @OpDiv);
+  AddWord('MOD', @OpMod);
+  AddWord('=', @OpEqual);
+  AddWord('<', @OpLessThan);
+  AddWord('>', @OpGreaterThan);
 
   (* Advanced Math *)
-  AddWord('SIN', OpSin);
-  AddWord('COS', OpCos);
-  AddWord('SQRT', OpSqrt);
-  AddWord('POW', OpPow);
+  AddWord('SIN', @OpSin);
+  AddWord('COS', @OpCos);
+  AddWord('SQRT', @OpSqrt);
+  AddWord('POW', @OpPow);
 
   (* Conversions & Strings *)
-  AddWord('>INT', OpToInt);
-  AddWord('>REAL', OpToReal);
-  AddWord('>STR', OpToStr);
-  AddWord('STRLEN', OpStrLen);
-  AddWord('CONCAT', OpConcat);
-  AddWord('SUBSTR', OpSubstr);
+  AddWord('>INT', @OpToInt);
+  AddWord('>REAL', @OpToReal);
+  AddWord('>STR', @OpToStr);
+  AddWord('STRLEN', @OpStrLen);
+  AddWord('CONCAT', @OpConcat);
+  AddWord('SUBSTR', @OpSubstr);
 
   (* Output *)
-  AddWord('.', OpPrint);
-  AddWord('CR', OpCR);
-  AddWord('.S', OpDotS);
+  AddWord('.', @OpPrint);
+  AddWord('CR', @OpCR);
+  AddWord('.S', @OpDotS);
 
   (* Memory / Heap *)
-  AddWord('HERE', OpHere);
-  AddWord('ALLOT', OpAllot);
-  AddWord('!', OpStore);
-  AddWord('@', OpFetch);
-  AddWord('C!', OpCStore);
-  AddWord('C@', OpCFetch);
+  AddWord('HERE', @OpHere);
+  AddWord('ALLOT', @OpAllot);
+  AddWord('!', @OpStore);
+  AddWord('@', @OpFetch);
+  AddWord('C!', @OpCStore);
+  AddWord('C@', @OpCFetch);
 
   (* File I/O & Scripting *)
-  AddWord('INCLUDE', OpInclude);
-  AddWord('OPEN-FILE', OpOpenFile);
-  AddWord('CLOSE-FILE', OpCloseFile);
-  AddWord('READ-LINE', OpReadLine);
-  AddWord('WRITE-LINE', OpWriteLine);
+  AddWord('INCLUDE', @OpInclude);
+  AddWord('OPEN-FILE', @OpOpenFile);
+  AddWord('CLOSE-FILE', @OpCloseFile);
+  AddWord('READ-LINE', @OpReadLine);
+  AddWord('WRITE-LINE', @OpWriteLine);
 
   (* Exception Handling *)
-  AddWord('CATCH', OpCatch);
-  AddWord('THROW', OpThrow);
-  AddWord('''', OpTick);
-  AddWord('EXECUTE', OpExecute);
+  AddWord('CATCH', @OpCatch);
+  AddWord('THROW', @OpThrow);
+  AddWord('''', @OpTick);
+  AddWord('EXECUTE', @OpExecute);
 
   (* Vocabularies *)
-  AddWord('WORDLIST', OpWordList);
-  AddWord('GET-CURRENT', OpGetCurrent);
-  AddWord('SET-CURRENT', OpSetCurrent);
-  AddWord('DEFINITIONS', OpDefinitions);
-  AddWord('ALSO', OpAlso);
-  AddWord('ONLY', OpOnly);
-  AddWord('FORTH', OpForth);
-  AddWord('GET-ORDER', OpGetOrder);
-  AddWord('SET-ORDER', OpSetOrder);
-  AddWord('ORDER', OpOrder);
-  AddWord('VOCABULARY', OpVocabulary);
+  AddWord('WORDLIST', @OpWordList);
+  AddWord('GET-CURRENT', @OpGetCurrent);
+  AddWord('SET-CURRENT', @OpSetCurrent);
+  AddWord('DEFINITIONS', @OpDefinitions);
+  AddWord('ALSO', @OpAlso);
+  AddWord('ONLY', @OpOnly);
+  AddWord('FORTH', @OpForth);
+  AddWord('GET-ORDER', @OpGetOrder);
+  AddWord('SET-ORDER', @OpSetOrder);
+  AddWord('ORDER', @OpOrder);
+  AddWord('VOCABULARY', @OpVocabulary);
 
   (* Compiler Control Immediates *)
-  AddWord(':', OpColon);
-  AddWord(';', OpSemicolon, True);
-  AddWord('IF', OpIf, True);
-  AddWord('ELSE', OpElse, True);
-  AddWord('THEN', OpThen, True);
-  AddWord('DO', OpCompDo, True);
-  AddWord('LOOP', OpCompLoop, True);
-  AddWord('I', OpI);
-  AddWord('J', OpJ);
+  AddWord(':', @OpColon);
+  AddWord(';', @OpSemicolon, True);
+  AddWord('IF', @OpIf, True);
+  AddWord('ELSE', @OpElse, True);
+  AddWord('THEN', @OpThen, True);
+  AddWord('DO', @OpCompDo, True);
+  AddWord('LOOP', @OpCompLoop, True);
+  AddWord('I', @OpI);
+  AddWord('J', @OpJ);
 
   (* Comments *)
-  AddWord('\', OpLineComment, True);
-  AddWord('(', OpParenComment, True);
+  AddWord('\', @OpLineComment, True);
+  AddWord('(', @OpParenComment, True);
 end;
 
 (* --- Token Processing & Parser --- *)
