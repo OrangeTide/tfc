@@ -314,6 +314,16 @@ var
   CompLocalCount: Integer = 0;
   UsesLocals: Boolean = False;
 
+  (* Quotations [: ... ;] compile an anonymous word inside the current buffer,
+     then lift it out.  The save stack lets them nest. *)
+  QStack: array[0..15] of record
+    Start: Integer;        (* buffer index where the quotation body begins *)
+    FixCount: Integer;     (* branch-fixup count to restore after lifting *)
+    OuterState: Integer;   (* State to resume (0 interpret, 1 compile) *)
+    SavedName: ShortString;(* CompilingWordName to restore *)
+  end;
+  QSP: Integer = 0;
+
 (* --- Memory Management Helpers --- *)
 
 procedure FreeValue(var v: TForthValue);
@@ -1622,6 +1632,94 @@ begin
   NewW^.Param := CodeArray;
 
   State := 0;
+end;
+
+(* --- Quotations [: ... ;] --- *)
+
+(* Lift the quotation body in CompileBuffer[startIdx .. CompilePtr) out into a
+   standalone anonymous colon word, relocating its own branch targets with a
+   -startIdx shift.  Returns the word; it is not linked into any vocabulary. *)
+function FinishQuotation(startIdx: Integer): PWord;
+var
+  CodeArray: PPWord;
+  i, f, idx, len: Integer;
+  w: PWord;
+begin
+  CompileBuffer[CompilePtr] := pExit;
+  Inc(CompilePtr);
+  len := CompilePtr - startIdx;
+
+  GetMem(CodeArray, len * SizeOf(PWord));
+  for i := 0 to len - 1 do
+    PPWord(PByte(CodeArray) + i * SizeOf(PWord))^ := CompileBuffer[startIdx + i];
+
+  (* Relocate only this quotation's fixups (buffer index >= startIdx). *)
+  for i := 0 to BranchFixupCount - 1 do
+  begin
+    f := BranchFixups[i];
+    if f >= startIdx then
+    begin
+      idx := PtrInt(PPWord(PByte(CodeArray) + (f - startIdx) * SizeOf(PWord))^);
+      PPWord(PByte(CodeArray) + (f - startIdx) * SizeOf(PWord))^ :=
+        PWord(PByte(CodeArray) + (idx - startIdx) * SizeOf(PWord));
+    end;
+  end;
+
+  New(w);
+  w^.Name := '[:]';
+  w^.Code := @OpDoCol;
+  w^.Param := CodeArray;
+  w^.IsImmediate := False;
+  w^.Prev := nil;
+  Result := w;
+end;
+
+(* [: begin an anonymous quotation.  Works in compile or interpret mode. *)
+procedure OpQuoteStart;
+begin
+  if QSP > High(QStack) then raise Exception.Create('quotations nested too deep');
+  QStack[QSP].FixCount := BranchFixupCount;
+  QStack[QSP].OuterState := State;
+  QStack[QSP].SavedName := CompilingWordName;
+  if State = 1 then
+    QStack[QSP].Start := CompilePtr
+  else
+  begin
+    (* Top-level quotation: start a fresh buffer and compile into it. *)
+    QStack[QSP].Start := 0;
+    CompilePtr := 0;
+    BranchFixupCount := 0;
+    State := 1;
+    CompilingWordName := '[:]';  (* non-empty: skip the colon name-capture *)
+  end;
+  Inc(QSP);
+end;
+
+(* ;] end the quotation: lift it out and either compile a push of its xt (in a
+   definition) or push the xt now (at the top level). *)
+procedure OpQuoteEnd;
+var
+  anon: PWord;
+  startIdx: Integer;
+  ValPtr: PForthValue;
+begin
+  if QSP = 0 then raise Exception.Create(';] without [:');
+  Dec(QSP);
+  startIdx := QStack[QSP].Start;
+  anon := FinishQuotation(startIdx);
+  BranchFixupCount := QStack[QSP].FixCount;
+  CompilePtr := startIdx;
+  State := QStack[QSP].OuterState;
+  CompilingWordName := QStack[QSP].SavedName;
+  if State = 1 then
+  begin
+    New(ValPtr);
+    ValPtr^ := MakeCodeAddr(anon);
+    CompileBuffer[CompilePtr] := pLit; Inc(CompilePtr);
+    CompileBuffer[CompilePtr] := PWord(ValPtr); Inc(CompilePtr);
+  end
+  else
+    PushD(MakeCodeAddr(anon));
 end;
 
 (* Control-flow marks live on the data stack, which is free during compilation.
@@ -3839,6 +3937,8 @@ begin
   AddWord('IMMEDIATE', @OpImmediate);
   AddWord('POSTPONE', @OpPostpone, True);
   AddWord('{', @OpLocalsStart, True);
+  AddWord('[:', @OpQuoteStart, True);
+  AddWord(';]', @OpQuoteEnd, True);
 
   (* Comments *)
   AddWord('\', @OpLineComment, True);
@@ -4192,6 +4292,7 @@ begin
         LSP := 0;
         LBSP := 0;
         LocalBase := 0;
+        QSP := 0;
       end;
     end;
   end;

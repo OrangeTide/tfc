@@ -289,6 +289,23 @@ TSEE CUBE
 : GREET { name } "Hi, " name + ;
 "loc-string" . "Jon" GREET "Hi, Jon" ?=
 
+\ --- Quotations [: ... ;] (anonymous execution tokens) ---
+: APPLY EXECUTE ;
+"q-apply" . 5 [: 2 + ;] APPLY 7 ?=
+: DOUBLE-IT [: DUP + ;] EXECUTE ;
+"q-indef" . 21 DOUBLE-IT 42 ?=
+\ Quotations as values chosen in each branch of an IF.
+: PICKOP 0 > IF [: + ;] ELSE [: - ;] THEN ;
+"q-branch-add" . 10 3 1 PICKOP EXECUTE 13 ?=
+"q-branch-sub" . 10 3 0 PICKOP EXECUTE 7 ?=
+\ Control flow inside a quotation (exercises the lifted branch relocation).
+: ABSQ [: DUP 0 < IF 0 SWAP - THEN ;] EXECUTE ;
+"q-ctl-neg" . -8 ABSQ 8 ?=
+"q-ctl-pos" . 9 ABSQ 9 ?=
+\ A quotation may read a local while the defining word's frame is live.
+: ADDN { n } [: n + ;] EXECUTE ;
+"q-local" . 100 5 ADDN 105 ?=
+
 \ --- Records (STRUCT / FIELD / END-STRUCT) ---
 \ Each FIELD is an ( addr -- addr+offset ) accessor; END-STRUCT names the size.
 STRUCT FIELD PX FIELD PY END-STRUCT POINT
