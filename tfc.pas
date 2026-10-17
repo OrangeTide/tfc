@@ -79,19 +79,32 @@ const
   TOP_DROP    = 11;
   TOP_SWAP    = 12;
   TOP_OVER    = 13;
+  TOP_ROT     = 14;  (* ( a b c -- b c a ) *)
+  TOP_NIP     = 15;  (* ( a b -- b ) *)
+  TOP_TUCK    = 16;  (* ( a b -- b a b ) *)
+  TOP_2DUP    = 17;  (* ( a b -- a b a b ) *)
   TOP_ADD     = 20;
   TOP_SUB     = 21;
   TOP_MUL     = 22;
   TOP_DIV     = 23;
   TOP_MOD     = 24;
+  TOP_NEGATE  = 25;
+  TOP_1PLUS   = 26;
+  TOP_1MINUS  = 27;
   TOP_EQ      = 30;
   TOP_LT      = 31;
   TOP_GT      = 32;
+  TOP_AND     = 33;
+  TOP_OR      = 34;
+  TOP_XOR     = 35;
   TOP_DOT     = 40;  (* print top of target stack *)
   TOP_CR      = 41;
   TOP_DO      = 50;  (* ( limit index -- ) start counted loop *)
   TOP_LOOP    = 51;  (* +addr: step index, branch back while index < limit *)
   TOP_I       = 52;  (* push current loop index *)
+  TOP_J       = 53;  (* push next-outer loop index *)
+  TOP_FETCH   = 60;  (* ( addr -- n )  read a target image cell *)
+  TOP_STORE   = 61;  (* ( n addr -- )  write a target image cell *)
 
 type
   (* Line buffer used by the built-in text editor. *)
@@ -143,7 +156,7 @@ const
 
   (* The one place target opcodes are named.  Drives both the target
      dictionary (IsWord entries become primitives) and the disassembler. *)
-  TARGET_PRIMS: array[0..21] of TPrimDef = (
+  TARGET_PRIMS: array[0..34] of TPrimDef = (
     (Mnem: 'EXIT';    Opcode: TOP_EXIT;    IsWord: False),
     (Mnem: 'CALL';    Opcode: TOP_CALL;    IsWord: False),
     (Mnem: 'LIT';     Opcode: TOP_LIT;     IsWord: False),
@@ -153,19 +166,32 @@ const
     (Mnem: 'DROP';    Opcode: TOP_DROP;    IsWord: True),
     (Mnem: 'SWAP';    Opcode: TOP_SWAP;    IsWord: True),
     (Mnem: 'OVER';    Opcode: TOP_OVER;    IsWord: True),
+    (Mnem: 'ROT';     Opcode: TOP_ROT;     IsWord: True),
+    (Mnem: 'NIP';     Opcode: TOP_NIP;     IsWord: True),
+    (Mnem: 'TUCK';    Opcode: TOP_TUCK;    IsWord: True),
+    (Mnem: '2DUP';    Opcode: TOP_2DUP;    IsWord: True),
     (Mnem: '+';       Opcode: TOP_ADD;     IsWord: True),
     (Mnem: '-';       Opcode: TOP_SUB;     IsWord: True),
     (Mnem: '*';       Opcode: TOP_MUL;     IsWord: True),
     (Mnem: '/';       Opcode: TOP_DIV;     IsWord: True),
     (Mnem: 'MOD';     Opcode: TOP_MOD;     IsWord: True),
+    (Mnem: 'NEGATE';  Opcode: TOP_NEGATE;  IsWord: True),
+    (Mnem: '1+';      Opcode: TOP_1PLUS;   IsWord: True),
+    (Mnem: '1-';      Opcode: TOP_1MINUS;  IsWord: True),
     (Mnem: '=';       Opcode: TOP_EQ;      IsWord: True),
     (Mnem: '<';       Opcode: TOP_LT;      IsWord: True),
     (Mnem: '>';       Opcode: TOP_GT;      IsWord: True),
+    (Mnem: 'AND';     Opcode: TOP_AND;     IsWord: True),
+    (Mnem: 'OR';      Opcode: TOP_OR;      IsWord: True),
+    (Mnem: 'XOR';     Opcode: TOP_XOR;     IsWord: True),
     (Mnem: '.';       Opcode: TOP_DOT;     IsWord: True),
     (Mnem: 'CR';      Opcode: TOP_CR;      IsWord: True),
+    (Mnem: '@';       Opcode: TOP_FETCH;   IsWord: True),
+    (Mnem: '!';       Opcode: TOP_STORE;   IsWord: True),
     (Mnem: 'DO';      Opcode: TOP_DO;      IsWord: False),
     (Mnem: 'LOOP';    Opcode: TOP_LOOP;    IsWord: False),
-    (Mnem: 'I';       Opcode: TOP_I;       IsWord: True)
+    (Mnem: 'I';       Opcode: TOP_I;       IsWord: True),
+    (Mnem: 'J';       Opcode: TOP_J;       IsWord: True)
   );
 
 var
@@ -2783,7 +2809,7 @@ var
   CSPt: Integer;
   LLimit, LIndex: array[1..TARGET_LOOPS] of Integer;
   LSPt: Integer;
-  a, b: Integer;
+  a, b, c: Integer;
   Running: Boolean;
 
   procedure DPush(v: Integer);
@@ -2858,6 +2884,10 @@ begin
       TOP_DROP: DPop;
       TOP_SWAP: begin a := DPop; b := DPop; DPush(a); DPush(b); end;
       TOP_OVER: begin a := DPop; b := DPop; DPush(b); DPush(a); DPush(b); end;
+      TOP_ROT:  begin c := DPop; b := DPop; a := DPop; DPush(b); DPush(c); DPush(a); end;
+      TOP_NIP:  begin b := DPop; DPop; DPush(b); end;
+      TOP_TUCK: begin b := DPop; a := DPop; DPush(b); DPush(a); DPush(b); end;
+      TOP_2DUP: begin b := DPop; a := DPop; DPush(a); DPush(b); DPush(a); DPush(b); end;
       TOP_ADD:  begin a := DPop; b := DPop; DPush(b + a); end;
       TOP_SUB:  begin a := DPop; b := DPop; DPush(b - a); end;
       TOP_MUL:  begin a := DPop; b := DPop; DPush(b * a); end;
@@ -2873,9 +2903,29 @@ begin
           if a = 0 then raise Exception.Create('Target division by zero');
           DPush(b mod a);
         end;
+      TOP_NEGATE: DPush(-DPop);
+      TOP_1PLUS:  DPush(DPop + 1);
+      TOP_1MINUS: DPush(DPop - 1);
       TOP_EQ:  begin a := DPop; b := DPop; if b = a then DPush(-1) else DPush(0); end;
       TOP_LT:  begin a := DPop; b := DPop; if b < a then DPush(-1) else DPush(0); end;
       TOP_GT:  begin a := DPop; b := DPop; if b > a then DPush(-1) else DPush(0); end;
+      TOP_AND: begin a := DPop; b := DPop; DPush(b and a); end;
+      TOP_OR:  begin a := DPop; b := DPop; DPush(b or a); end;
+      TOP_XOR: begin a := DPop; b := DPop; DPush(b xor a); end;
+      TOP_FETCH:
+        begin
+          a := DPop;
+          if (a < 0) or (a + SizeOf(Integer) > TARGET_SIZE) then
+            raise Exception.Create('Target @ address out of range');
+          DPush(ReadTargetCell(a));
+        end;
+      TOP_STORE:
+        begin
+          a := DPop; b := DPop;
+          if (a < 0) or (a + SizeOf(Integer) > TARGET_SIZE) then
+            raise Exception.Create('Target ! address out of range');
+          PatchTargetCell(a, b);
+        end;
       TOP_DOT: Write(DPop, ' ');
       TOP_CR:  WriteLn;
       TOP_DO:
@@ -2897,6 +2947,11 @@ begin
         begin
           if LSPt <= 0 then raise Exception.Create('Target I outside loop');
           DPush(LIndex[LSPt]);
+        end;
+      TOP_J:
+        begin
+          if LSPt <= 1 then raise Exception.Create('Target J needs two nested loops');
+          DPush(LIndex[LSPt - 1]);
         end;
     else
       raise Exception.Create('Unknown target opcode: ' + IntToStr(Op));

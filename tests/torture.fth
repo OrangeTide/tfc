@@ -183,6 +183,31 @@ T: TCOUNT TBEGIN 1 - DUP 0 = TUNTIL T;
 T: TADD + T;
 \ 99 is a bystander below the 2 args; it must survive RUN-TARGET.
 "mc-args" . 99 7 3 2 T' TADD RUN-TARGET 10 ?= 99 ?=
+
+\ Extended target primitives.
+T: TROT ROT DROP DROP T;
+"mc-rot" . 10 20 30 3 T' TROT RUN-TARGET 20 ?=
+T: TNIP NIP T;
+"mc-nip" . 5 9 2 T' TNIP RUN-TARGET 9 ?=
+T: TTUCK TUCK + + T;
+"mc-tuck" . 3 4 2 T' TTUCK RUN-TARGET 11 ?=
+T: T2DUP 2DUP + + + T;
+"mc-2dup" . 3 4 2 T' T2DUP RUN-TARGET 14 ?=
+T: TNEG NEGATE T;
+"mc-neg" . 5 1 T' TNEG RUN-TARGET -5 ?=
+T: TINC 1+ T;
+"mc-inc" . 9 1 T' TINC RUN-TARGET 10 ?=
+T: TDEC 1- T;
+"mc-dec" . 9 1 T' TDEC RUN-TARGET 8 ?=
+T: TAND AND T;
+"mc-and" . 6 3 2 T' TAND RUN-TARGET 2 ?=
+T: TOR OR T;
+"mc-or" . 6 3 2 T' TOR RUN-TARGET 7 ?=
+T: TXOR XOR T;
+"mc-xor" . 6 3 2 T' TXOR RUN-TARGET 5 ?=
+\ Nested loops: J reads the outer index; sum of outer index over inner passes.
+T: NLJ 0 2 0 TDO 2 0 TDO J + TLOOP TLOOP T;
+"mc-j" . 0 T' NLJ RUN-TARGET 2 ?=
 "mc-comma" . THERE >INT 42 T, THERE >INT SWAP - 4 ?=
 TWORDS
 0 64 .THEAP
