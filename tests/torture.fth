@@ -330,6 +330,20 @@ T: CSUM ( n -- n ) 0 SWAP 0 TDO I + TLOOP T;
 T: CDWN ( n -- n ) TBEGIN 1 - DUP 0 = TUNTIL T;
 "mc-eff-begin" . 3 1 T' CDWN RUN-TARGET 0 ?=
 
+\ --- Hand-assembled target code via exposed compile primitives ---
+\ Build an ABS target word with TCREATE plus opcode emission, including a
+\ hand-rolled ZBRANCH patched with T!, using no Pascal control-flow builder.
+TCREATE HABS
+  TOPCODE DUP T, TOPCODE LIT T, 0 T, TOPCODE < T,
+  TOPCODE ZBRANCH T, THERE 0 T,
+  TOPCODE LIT T, 0 T, TOPCODE SWAP T, TOPCODE - T,
+  THERE SWAP T!
+  TOPCODE EXIT T,
+"mc-asm-neg" . -7 1 T' HABS RUN-TARGET 7 ?=
+"mc-asm-pos" . 9 1 T' HABS RUN-TARGET 9 ?=
+\ T@ reads back an emitted cell: the first opcode of HABS is DUP.
+"mc-tfetch" . T' HABS T@ TOPCODE DUP ?=
+
 "TORTURE-COMPLETE" .
 .S
 BYE

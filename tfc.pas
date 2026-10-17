@@ -3375,6 +3375,70 @@ begin
   FreeValue(v);
 end;
 
+(* Read an address off the data stack, accepting a data address or integer. *)
+function PopTargetAddr(const Who: ShortString): Integer;
+var
+  v: TForthValue;
+begin
+  v := PopD;
+  if v.VType = ftDataAddr then Result := v.DataAddr
+  else if v.VType = ftInteger then Result := v.IntVal
+  else
+  begin
+    FreeValue(v);
+    raise Exception.Create(Who + ' requires a target address');
+  end;
+  FreeValue(v);
+end;
+
+procedure OpTargetFetch; (* T@ ( taddr -- n ) read a target image cell *)
+var
+  addr: Integer;
+begin
+  addr := PopTargetAddr('T@');
+  if (addr < 0) or (addr + SizeOf(Integer) > TARGET_SIZE) then
+    raise Exception.Create('T@ address out of range');
+  PushD(MakeInt(ReadTargetCell(addr)));
+end;
+
+procedure OpTargetStore; (* T! ( n taddr -- ) patch a target image cell *)
+var
+  addr, val: Integer;
+  v: TForthValue;
+begin
+  addr := PopTargetAddr('T!');
+  v := PopD;
+  case v.VType of
+    ftInteger:  val := v.IntVal;
+    ftDataAddr: val := v.DataAddr;
+  else
+    FreeValue(v);
+    raise Exception.Create('T! requires an integer or address value');
+  end;
+  FreeValue(v);
+  PatchTargetCell(addr, val);
+end;
+
+(* TOPCODE <name> ( -- opcode ): push a target opcode number by mnemonic, drawn
+   from the one TARGET_PRIMS table.  Lets host code hand-assemble target words
+   and roll new control flow with T, and T! instead of needing Pascal. *)
+procedure OpTargetOpcode;
+var
+  nm, U: ShortString;
+  i: Integer;
+begin
+  nm := NextRawToken;
+  if nm = '' then raise Exception.Create('TOPCODE requires an opcode name');
+  U := UpperCase(nm);
+  for i := Low(TARGET_PRIMS) to High(TARGET_PRIMS) do
+    if UpperCase(TARGET_PRIMS[i].Mnem) = U then
+    begin
+      PushD(MakeInt(TARGET_PRIMS[i].Opcode));
+      Exit;
+    end;
+  raise Exception.Create('Unknown target opcode: ' + nm);
+end;
+
 procedure OpTargetTick; (* T' <name> ( -- target-xt ) *)
 var
   nm: ShortString;
@@ -3999,6 +4063,9 @@ begin
   AddWord('TALLOT', @OpTargetAllot);
   AddWord('T,', @OpTargetComma);
   AddWord('TC,', @OpTargetCComma);
+  AddWord('T@', @OpTargetFetch);
+  AddWord('T!', @OpTargetStore);
+  AddWord('TOPCODE', @OpTargetOpcode);
   AddWord('T''', @OpTargetTick);
   AddWord('RUN-TARGET', @OpRunTarget);
   AddWord('TWORDS', @OpTargetWords);
