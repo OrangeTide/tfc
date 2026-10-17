@@ -270,6 +270,25 @@ TSEE CUBE
 : WRSUM 0 SWAP BEGIN DUP WHILE DUP >R + R> 1 - REPEAT DROP ;
 "while-sum" . 5 WRSUM 15 ?=
 
+\ --- Locals (named arguments) ---
+\ Locals bind right to left from the data stack, then reference by name.
+: AVG { a b } a b + 2 / ;
+"loc-avg" . 10 20 AVG 15 ?=
+: SUB3 { a b c } a b - c - ;
+"loc-order" . 100 20 5 SUB3 75 ?=
+: USEMANY { x } x x * x + ;
+"loc-reuse" . 5 USEMANY 30 ?=
+\ A local may shadow a dictionary word of the same name.
+: SH { dup } dup dup + ;
+"loc-shadow" . 5 SH 10 ?=
+\ Nested frames: a locals word calling another must restore the caller's frame.
+: INNER { x } x x * ;
+: OUTER { a b } a INNER b INNER + ;
+"loc-nested" . 3 4 OUTER 25 ?=
+\ A string local is cloned on use and freed with the frame (no leak / no crash).
+: GREET { name } "Hi, " name + ;
+"loc-string" . "Jon" GREET "Hi, Jon" ?=
+
 \ --- Metacompiler stack-effect checking ---
 \ A ( in -- out ) comment turns on compile-time depth checking; the body must
 \ match the declared effect and every branch/loop must stay balanced.

@@ -216,6 +216,15 @@ var
   RStack: array[1..MAX_STACK] of TForthValue;
   RSP: Integer = 0;
 
+  (* Locals frames: named arguments bound on word entry.  LocalsStack holds the
+     values; LocalBase is the base of the current frame; LBaseStack saves the
+     caller's base so recursion and nested calls each get their own frame. *)
+  LocalsStack: array[0..MAX_STACK - 1] of TForthValue;
+  LSP: Integer = 0;
+  LocalBase: Integer = 0;
+  LBaseStack: array[0..MAX_STACK - 1] of Integer;
+  LBSP: Integer = 0;
+
   (* Direct Threading Registers *)
   IP: PPWord = nil;
   W: PWord = nil;
@@ -293,6 +302,14 @@ var
   pCatchSuccess: PWord = nil;
   pRunImm: PWord = nil;    (* POSTPONE of an immediate word: run its semantics *)
   pCompWord: PWord = nil;  (* POSTPONE of a plain word: compile a call to it *)
+  pEnterLocals: PWord = nil; (* bind N data-stack items into a new locals frame *)
+  pExitLocals: PWord = nil;  (* discard the current locals frame *)
+  pPushLocal: PWord = nil;   (* push the value of local #i *)
+
+  (* Names of the locals declared in the word currently being compiled. *)
+  CompLocalNames: array[0..63] of ShortString;
+  CompLocalCount: Integer = 0;
+  UsesLocals: Boolean = False;
 
 (* --- Memory Management Helpers --- *)
 
@@ -1489,12 +1506,85 @@ begin
   Inc(CompilePtr);
 end;
 
+(* --- Locals (named arguments) --- *)
+
+(* (ENTER-LOCALS): the next cell holds N.  Pop N values off the data stack into
+   a fresh frame so the first-named local gets the deepest argument. *)
+procedure OpEnterLocals;
+var
+  n, i, newBase: Integer;
+begin
+  n := PtrInt(IP^); Inc(IP);
+  newBase := LSP;
+  for i := n - 1 downto 0 do
+    LocalsStack[newBase + i] := PopD;
+  LSP := LSP + n;
+  LBaseStack[LBSP] := LocalBase; Inc(LBSP);
+  LocalBase := newBase;
+end;
+
+(* (EXIT-LOCALS): free and discard the current frame, restoring the caller's. *)
+procedure OpExitLocals;
+var
+  i: Integer;
+begin
+  for i := LocalBase to LSP - 1 do
+    FreeValue(LocalsStack[i]);
+  LSP := LocalBase;
+  Dec(LBSP);
+  LocalBase := LBaseStack[LBSP];
+end;
+
+(* (PUSH-LOCAL): the next cell holds i; push a copy of local #i. *)
+procedure OpPushLocal;
+var
+  i: Integer;
+begin
+  i := PtrInt(IP^); Inc(IP);
+  PushD(CloneValue(LocalsStack[LocalBase + i]));
+end;
+
+(* Return the index of a local by name in the word being compiled, or -1. *)
+function FindLocal(const Name: ShortString): Integer;
+var
+  i: Integer;
+  U: ShortString;
+begin
+  U := UpperCase(Name);
+  for i := 0 to CompLocalCount - 1 do
+    if CompLocalNames[i] = U then Exit(i);
+  Result := -1;
+end;
+
+(* { name1 name2 ... } : declare named arguments at the head of a definition.
+   Bound right to left from the data stack, then referenced by name. *)
+procedure OpLocalsStart;
+var
+  nm: ShortString;
+begin
+  if State <> 1 then raise Exception.Create('{ only allowed in compilation mode');
+  CompLocalCount := 0;
+  repeat
+    nm := NextRawToken;
+    if (nm = '') or (nm = '}') then Break;
+    if CompLocalCount > High(CompLocalNames) then
+      raise Exception.Create('too many locals');
+    CompLocalNames[CompLocalCount] := UpperCase(nm);
+    Inc(CompLocalCount);
+  until False;
+  CompileBuffer[CompilePtr] := pEnterLocals; Inc(CompilePtr);
+  CompileBuffer[CompilePtr] := PWord(PtrInt(CompLocalCount)); Inc(CompilePtr);
+  UsesLocals := True;
+end;
+
 procedure OpColon;
 begin
   State := 1;
   CompilePtr := 0;
   BranchFixupCount := 0;
   CompilingWordName := '';
+  CompLocalCount := 0;
+  UsesLocals := False;
 end;
 
 procedure OpSemicolon;
@@ -1503,6 +1593,12 @@ var
   CodeArray: PPWord;
   i, f, idx: Integer;
 begin
+  (* Tear down the locals frame (if any) before returning. *)
+  if UsesLocals then
+  begin
+    CompileBuffer[CompilePtr] := pExitLocals;
+    Inc(CompilePtr);
+  end;
   CompileBuffer[CompilePtr] := pExit;
   Inc(CompilePtr);
 
@@ -3584,6 +3680,9 @@ begin
   pCatchSuccess := AddWord('(CATCH-SUCCESS)', @OpCatchSuccess);
   pRunImm       := AddWord('(RUN-IMM)', @OpRunImm);
   pCompWord     := AddWord('(COMP-WORD)', @OpCompWord);
+  pEnterLocals  := AddWord('(ENTER-LOCALS)', @OpEnterLocals);
+  pExitLocals   := AddWord('(EXIT-LOCALS)', @OpExitLocals);
+  pPushLocal    := AddWord('(PUSH-LOCAL)', @OpPushLocal);
 
   (* Stack Shuffling *)
   AddWord('DROP', @OpDrop);
@@ -3674,6 +3773,7 @@ begin
   AddWord('REPEAT', @OpRepeat, True);
   AddWord('IMMEDIATE', @OpImmediate);
   AddWord('POSTPONE', @OpPostpone, True);
+  AddWord('{', @OpLocalsStart, True);
 
   (* Comments *)
   AddWord('\', @OpLineComment, True);
@@ -3748,6 +3848,7 @@ var
   ValPtr: PForthValue;
   SingleCode: array[0..1] of PWord;
   SavedOuterIP: PPWord;
+  li: Integer;
 begin
   if Token = '' then Exit;
 
@@ -3763,6 +3864,19 @@ begin
   begin
     CompilingWordName := Token;
     Exit;
+  end;
+
+  (* A reference to a declared local compiles a fetch and shadows the
+     dictionary, so a local may share a name with an existing word. *)
+  if State = 1 then
+  begin
+    li := FindLocal(Token);
+    if li >= 0 then
+    begin
+      CompileBuffer[CompilePtr] := pPushLocal; Inc(CompilePtr);
+      CompileBuffer[CompilePtr] := PWord(PtrInt(li)); Inc(CompilePtr);
+      Exit;
+    end;
   end;
 
   w := FindWord(Token);
@@ -4005,6 +4119,9 @@ begin
         TargetCompiling := False;
         TCActive := False;
         TCSP := 0;
+        LSP := 0;
+        LBSP := 0;
+        LocalBase := 0;
       end;
     end;
   end;
