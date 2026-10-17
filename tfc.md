@@ -125,6 +125,7 @@ SUBSTR ( s start len -- sub )   start is 1-based
 .      ( x -- )    print a value followed by a space
 CR     ( -- )      print a newline
 .S     ( -- )      print the data stack as <depth> then each value
+DEPTH  ( -- n )    the number of items on the data stack
 .TYPES ( -- )      show the data stack with type names (non-destructive)
 .RTYPES ( -- )     same for the return stack
 WORDS  ( -- )      list the dictionary; WORDS <prefix> filters by next token
@@ -255,11 +256,15 @@ THROW   ( n -- )           raise; unwinds to the nearest CATCH
 ```
 HERE  ( -- addr )     the next free byte-heap address
 ALLOT ( n -- )        reserve n bytes
-!     ( n addr -- )   store a cell
+!     ( n addr -- )   store a cell (32-bit integer)
 @     ( addr -- n )   fetch a cell
 C!    ( b addr -- )   store a byte
 C@    ( addr -- b )   fetch a byte
+F!    ( r addr -- )   store an 8-byte real
+F@    ( addr -- r )   fetch an 8-byte real
 ```
+
+`!` and `@` move integers; use `F!` and `F@` for arrays of reals.
 
 ### Named heap variables
 
@@ -376,6 +381,31 @@ clones an instance, one level deep (string fields are copied, a field holding
 another object is shared). `FREE ( obj -- )` reclaims an instance; the same
 `FREE` word also frees byte-heap allocations. Lifetime is manual: a freed object
 leaves other handles to it dangling.
+
+## Example: vectors and matrices
+
+`linalg.fth` is a worked example of extending the language, built on objects and
+the real heap words. A vector or matrix is an object whose header holds the
+dimensions and a `.data` field pointing at an `ALLOC`'d block of reals, accessed
+with `F!` and `F@`. Load it with `"linalg.fth" INCLUDE`.
+
+```forth
+1.0 2.0 3.0 3 >VEC        \ a vector from three scalars
+[ 4.0 5.0 6.0 ]           \ the same, as a written literal
+3 IDENTITY                \ a 3x3 identity matrix
+10.0 20.0 30.0 TRANSLATE  \ a 4x4 translation matrix
+1.0 2.0 2 >VEC  2 IDENTITY .apply   \ apply a matrix to a vector
+A B .mul                  \ matrix product
+U V .dot                  \ dot product
+```
+
+It illustrates the two data-literal styles: a count constructor
+(`x1 ... xn n >VEC`) that works for computed values, and a `[ ... ]` literal for
+written constants, implemented in Forth with `DEPTH` and a mark variable.
+Constructors like `IDENTITY` and `TRANSLATE` are ordinary words that allocate
+and fill, and operations like `.dot`, `.apply`, and `.mul` are methods that
+dispatch on the receiver. Each type has a `.destroy` method that frees the data
+block and then the handle, since object `FREE` is one level deep.
 
 ## Vocabularies
 
