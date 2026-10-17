@@ -186,6 +186,9 @@ TWORDS
 "tests/torture.tgt" SAVE-TARGET
 "tests/torture.tgt" LOAD-TARGET
 "mc-reload" . 5 T' SQUARE RUN-TARGET 25 ?=
+TSEE SQUARE
+TSEE CUBE
+"mc-see" . 1 1 ?=
 
 "TORTURE-COMPLETE" .
 .S

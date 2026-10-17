@@ -3086,6 +3086,74 @@ begin
   WriteLn('===================================================');
 end;
 
+function OpcodeName(op: Integer): ShortString;
+var
+  i: Integer;
+begin
+  for i := Low(TARGET_PRIMS) to High(TARGET_PRIMS) do
+    if TARGET_PRIMS[i].Opcode = op then Exit(TARGET_PRIMS[i].Mnem);
+  Result := '?' + IntToStr(op);
+end;
+
+(* Name of the colon word whose code begins at addr, or '' if none. *)
+function TargetNameAt(addr: Integer): ShortString;
+var
+  curr: PTargetWord;
+begin
+  curr := TargetDict;
+  while curr <> nil do
+  begin
+    if (not curr^.IsPrimitive) and (curr^.Addr = addr) then Exit(curr^.Name);
+    curr := curr^.Prev;
+  end;
+  Result := '';
+end;
+
+procedure OpTargetSee; (* TSEE <name> ( -- )  disassemble a target word *)
+var
+  nm: ShortString;
+  w: PTargetWord;
+  ip, op, operand: Integer;
+begin
+  nm := NextRawToken;
+  if nm = '' then raise Exception.Create('TSEE requires a target word name');
+  w := FindTargetWord(nm);
+  if w = nil then raise Exception.Create('Target word not found: ' + nm);
+  if w^.IsPrimitive then raise Exception.Create('TSEE needs a colon word, not a primitive');
+
+  WriteLn('=== TSEE ', w^.Name, ' @ $', IntToHex(w^.Addr, 4), ' ===');
+  ip := w^.Addr;
+  while ip + SizeOf(Integer) <= TargetHeapPtr do
+  begin
+    op := ReadTargetCell(ip);
+    Write('  $', IntToHex(ip, 4), ': ', OpcodeName(op));
+    Inc(ip, SizeOf(Integer));
+    case op of
+      TOP_LIT:
+        begin
+          Write(' ', ReadTargetCell(ip));
+          Inc(ip, SizeOf(Integer));
+        end;
+      TOP_CALL:
+        begin
+          operand := ReadTargetCell(ip);
+          Inc(ip, SizeOf(Integer));
+          Write(' $', IntToHex(operand, 4));
+          nm := TargetNameAt(operand);
+          if nm <> '' then Write(' (', nm, ')');
+        end;
+      TOP_ZBRANCH, TOP_BRANCH, TOP_LOOP:
+        begin
+          Write(' -> $', IntToHex(ReadTargetCell(ip), 4));
+          Inc(ip, SizeOf(Integer));
+        end;
+    end;
+    WriteLn;
+    if op = TOP_EXIT then Break;
+  end;
+  WriteLn('=====================================');
+end;
+
 (* --- Dictionary Initialization --- *)
 
 procedure InitDictionary;
@@ -3247,6 +3315,7 @@ begin
   AddWord('SAVE-TARGET', @OpSaveTargetImage);
   AddWord('LOAD-TARGET', @OpLoadTargetImage);
   AddWord('.THEAP', @OpTargetHeapDump);
+  AddWord('TSEE', @OpTargetSee);
 end;
 
 (* --- Token Processing & Parser --- *)
