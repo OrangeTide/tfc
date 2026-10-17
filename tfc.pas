@@ -69,6 +69,7 @@ const
   TARGET_MAX_STEPS = 10000000;
   TARGET_MAGIC = $54434654;  (* 'TFCT' image signature *)
   TARGET_VERSION = 1;
+  TC_MAX = 64;  (* max nesting of target control structures when effect-checking *)
 
   TOP_EXIT    = 0;   (* return from word *)
   TOP_CALL    = 1;   (* +addr: call target colon word *)
@@ -134,6 +135,8 @@ type
     Mnem: ShortString;
     Opcode: Integer;
     IsWord: Boolean;
+    MinIn: Integer;   (* minimum stack depth the word consumes *)
+    Delta: Integer;   (* net change in stack depth *)
   end;
 
   (* A word in the target (cross-compiled) dictionary. *)
@@ -143,6 +146,9 @@ type
     IsPrimitive: Boolean;  (* True: compiles to Opcode; False: a colon word at Addr *)
     Opcode: Integer;
     Addr: Integer;         (* target image offset of the word's code *)
+    MinIn: Integer;        (* stack-effect inputs (minimum depth consumed) *)
+    Delta: Integer;        (* stack-effect net change in depth *)
+    EffKnown: Boolean;     (* True once the effect is declared or inferred *)
     Prev: PTargetWord;
   end;
 
@@ -158,44 +164,48 @@ const
 
   (* The one place target opcodes are named.  Drives both the target
      dictionary (IsWord entries become primitives) and the disassembler. *)
+  (* MinIn/Delta drive the compile-time stack-effect checker.  They are
+     meaningful only for IsWord primitives; the structural opcodes (CALL, LIT,
+     branches, DO/LOOP, ." ) carry 0/0 and are handled directly by the target
+     compiler, which knows their effect at each emit site. *)
   TARGET_PRIMS: array[0..36] of TPrimDef = (
-    (Mnem: 'EXIT';    Opcode: TOP_EXIT;    IsWord: False),
-    (Mnem: 'CALL';    Opcode: TOP_CALL;    IsWord: False),
-    (Mnem: 'LIT';     Opcode: TOP_LIT;     IsWord: False),
-    (Mnem: 'ZBRANCH'; Opcode: TOP_ZBRANCH; IsWord: False),
-    (Mnem: 'BRANCH';  Opcode: TOP_BRANCH;  IsWord: False),
-    (Mnem: 'DUP';     Opcode: TOP_DUP;     IsWord: True),
-    (Mnem: 'DROP';    Opcode: TOP_DROP;    IsWord: True),
-    (Mnem: 'SWAP';    Opcode: TOP_SWAP;    IsWord: True),
-    (Mnem: 'OVER';    Opcode: TOP_OVER;    IsWord: True),
-    (Mnem: 'ROT';     Opcode: TOP_ROT;     IsWord: True),
-    (Mnem: 'NIP';     Opcode: TOP_NIP;     IsWord: True),
-    (Mnem: 'TUCK';    Opcode: TOP_TUCK;    IsWord: True),
-    (Mnem: '2DUP';    Opcode: TOP_2DUP;    IsWord: True),
-    (Mnem: '+';       Opcode: TOP_ADD;     IsWord: True),
-    (Mnem: '-';       Opcode: TOP_SUB;     IsWord: True),
-    (Mnem: '*';       Opcode: TOP_MUL;     IsWord: True),
-    (Mnem: '/';       Opcode: TOP_DIV;     IsWord: True),
-    (Mnem: 'MOD';     Opcode: TOP_MOD;     IsWord: True),
-    (Mnem: 'NEGATE';  Opcode: TOP_NEGATE;  IsWord: True),
-    (Mnem: '1+';      Opcode: TOP_1PLUS;   IsWord: True),
-    (Mnem: '1-';      Opcode: TOP_1MINUS;  IsWord: True),
-    (Mnem: '=';       Opcode: TOP_EQ;      IsWord: True),
-    (Mnem: '<';       Opcode: TOP_LT;      IsWord: True),
-    (Mnem: '>';       Opcode: TOP_GT;      IsWord: True),
-    (Mnem: 'AND';     Opcode: TOP_AND;     IsWord: True),
-    (Mnem: 'OR';      Opcode: TOP_OR;      IsWord: True),
-    (Mnem: 'XOR';     Opcode: TOP_XOR;     IsWord: True),
-    (Mnem: '.';       Opcode: TOP_DOT;     IsWord: True),
-    (Mnem: 'CR';      Opcode: TOP_CR;      IsWord: True),
-    (Mnem: 'EMIT';    Opcode: TOP_EMIT;    IsWord: True),
-    (Mnem: '."';      Opcode: TOP_PRINTSTR; IsWord: False),
-    (Mnem: '@';       Opcode: TOP_FETCH;   IsWord: True),
-    (Mnem: '!';       Opcode: TOP_STORE;   IsWord: True),
-    (Mnem: 'DO';      Opcode: TOP_DO;      IsWord: False),
-    (Mnem: 'LOOP';    Opcode: TOP_LOOP;    IsWord: False),
-    (Mnem: 'I';       Opcode: TOP_I;       IsWord: True),
-    (Mnem: 'J';       Opcode: TOP_J;       IsWord: True)
+    (Mnem: 'EXIT';    Opcode: TOP_EXIT;    IsWord: False; MinIn: 0; Delta:  0),
+    (Mnem: 'CALL';    Opcode: TOP_CALL;    IsWord: False; MinIn: 0; Delta:  0),
+    (Mnem: 'LIT';     Opcode: TOP_LIT;     IsWord: False; MinIn: 0; Delta:  0),
+    (Mnem: 'ZBRANCH'; Opcode: TOP_ZBRANCH; IsWord: False; MinIn: 0; Delta:  0),
+    (Mnem: 'BRANCH';  Opcode: TOP_BRANCH;  IsWord: False; MinIn: 0; Delta:  0),
+    (Mnem: 'DUP';     Opcode: TOP_DUP;     IsWord: True;  MinIn: 1; Delta:  1),
+    (Mnem: 'DROP';    Opcode: TOP_DROP;    IsWord: True;  MinIn: 1; Delta: -1),
+    (Mnem: 'SWAP';    Opcode: TOP_SWAP;    IsWord: True;  MinIn: 2; Delta:  0),
+    (Mnem: 'OVER';    Opcode: TOP_OVER;    IsWord: True;  MinIn: 2; Delta:  1),
+    (Mnem: 'ROT';     Opcode: TOP_ROT;     IsWord: True;  MinIn: 3; Delta:  0),
+    (Mnem: 'NIP';     Opcode: TOP_NIP;     IsWord: True;  MinIn: 2; Delta: -1),
+    (Mnem: 'TUCK';    Opcode: TOP_TUCK;    IsWord: True;  MinIn: 2; Delta:  1),
+    (Mnem: '2DUP';    Opcode: TOP_2DUP;    IsWord: True;  MinIn: 2; Delta:  2),
+    (Mnem: '+';       Opcode: TOP_ADD;     IsWord: True;  MinIn: 2; Delta: -1),
+    (Mnem: '-';       Opcode: TOP_SUB;     IsWord: True;  MinIn: 2; Delta: -1),
+    (Mnem: '*';       Opcode: TOP_MUL;     IsWord: True;  MinIn: 2; Delta: -1),
+    (Mnem: '/';       Opcode: TOP_DIV;     IsWord: True;  MinIn: 2; Delta: -1),
+    (Mnem: 'MOD';     Opcode: TOP_MOD;     IsWord: True;  MinIn: 2; Delta: -1),
+    (Mnem: 'NEGATE';  Opcode: TOP_NEGATE;  IsWord: True;  MinIn: 1; Delta:  0),
+    (Mnem: '1+';      Opcode: TOP_1PLUS;   IsWord: True;  MinIn: 1; Delta:  0),
+    (Mnem: '1-';      Opcode: TOP_1MINUS;  IsWord: True;  MinIn: 1; Delta:  0),
+    (Mnem: '=';       Opcode: TOP_EQ;      IsWord: True;  MinIn: 2; Delta: -1),
+    (Mnem: '<';       Opcode: TOP_LT;      IsWord: True;  MinIn: 2; Delta: -1),
+    (Mnem: '>';       Opcode: TOP_GT;      IsWord: True;  MinIn: 2; Delta: -1),
+    (Mnem: 'AND';     Opcode: TOP_AND;     IsWord: True;  MinIn: 2; Delta: -1),
+    (Mnem: 'OR';      Opcode: TOP_OR;      IsWord: True;  MinIn: 2; Delta: -1),
+    (Mnem: 'XOR';     Opcode: TOP_XOR;     IsWord: True;  MinIn: 2; Delta: -1),
+    (Mnem: '.';       Opcode: TOP_DOT;     IsWord: True;  MinIn: 1; Delta: -1),
+    (Mnem: 'CR';      Opcode: TOP_CR;      IsWord: True;  MinIn: 0; Delta:  0),
+    (Mnem: 'EMIT';    Opcode: TOP_EMIT;    IsWord: True;  MinIn: 1; Delta: -1),
+    (Mnem: '."';      Opcode: TOP_PRINTSTR; IsWord: False; MinIn: 0; Delta: 0),
+    (Mnem: '@';       Opcode: TOP_FETCH;   IsWord: True;  MinIn: 1; Delta:  0),
+    (Mnem: '!';       Opcode: TOP_STORE;   IsWord: True;  MinIn: 2; Delta: -2),
+    (Mnem: 'DO';      Opcode: TOP_DO;      IsWord: False; MinIn: 0; Delta:  0),
+    (Mnem: 'LOOP';    Opcode: TOP_LOOP;    IsWord: False; MinIn: 0; Delta:  0),
+    (Mnem: 'I';       Opcode: TOP_I;       IsWord: True;  MinIn: 0; Delta:  1),
+    (Mnem: 'J';       Opcode: TOP_J;       IsWord: True;  MinIn: 0; Delta:  1)
   );
 
 var
@@ -238,6 +248,22 @@ var
   TargetDict: PTargetWord = nil;
   TargetCompiling: Boolean = False;
   TargetDefName: ShortString = '';
+
+  (* Compile-time stack-effect checker for target words.  Active only while
+     compiling a word that declared an effect with a ( in -- out ) comment;
+     undeclared words compile unchecked, so existing target code is unaffected.
+     TCDepth tracks the modelled stack depth as opcodes are emitted; the
+     control-flow builders snapshot it in TCStack to verify that both arms of a
+     branch and each loop iteration leave the depth balanced. *)
+  TCActive: Boolean = False;
+  TCDepth: Integer = 0;       (* current modelled stack depth *)
+  TCNOut: Integer = 0;        (* declared outputs to verify at T; *)
+  TCStack: array[0..TC_MAX - 1] of record
+    Entry: Integer;           (* depth on entry to the construct *)
+    ThenEnd: Integer;         (* then-arm end depth, for TIF/TELSE/TTHEN *)
+    HasElse: Boolean;
+  end;
+  TCSP: Integer = 0;
 
   (* Compiler State *)
   State: Integer = 0; (* 0 = Interpret, 1 = Compile *)
@@ -2597,7 +2623,7 @@ begin
   Result := nil;
 end;
 
-procedure AddTargetPrim(const Name: ShortString; Opcode: Integer);
+procedure AddTargetPrim(const Name: ShortString; Opcode, MinIn, Delta: Integer);
 var
   sym: PTargetWord;
 begin
@@ -2606,6 +2632,9 @@ begin
   sym^.IsPrimitive := True;
   sym^.Opcode := Opcode;
   sym^.Addr := 0;
+  sym^.MinIn := MinIn;
+  sym^.Delta := Delta;
+  sym^.EffKnown := True;      (* primitives always have a known effect *)
   sym^.Prev := TargetDict;
   TargetDict := sym;
 end;
@@ -2617,6 +2646,9 @@ begin
   Result^.IsPrimitive := False;
   Result^.Opcode := 0;
   Result^.Addr := Addr;
+  Result^.MinIn := 0;
+  Result^.Delta := 0;
+  Result^.EffKnown := False;  (* inferred at T; or declared with ( -- ) *)
   Result^.Prev := TargetDict;
   TargetDict := Result;
 end;
@@ -2627,30 +2659,79 @@ var
 begin
   for i := Low(TARGET_PRIMS) to High(TARGET_PRIMS) do
     if TARGET_PRIMS[i].IsWord then
-      AddTargetPrim(TARGET_PRIMS[i].Mnem, TARGET_PRIMS[i].Opcode);
+      AddTargetPrim(TARGET_PRIMS[i].Mnem, TARGET_PRIMS[i].Opcode,
+                    TARGET_PRIMS[i].MinIn, TARGET_PRIMS[i].Delta);
+end;
+
+(* Apply one opcode's stack effect to the compile-time model.  A no-op unless
+   the current word declared an effect.  Raises on underflow. *)
+procedure TCUse(MinIn, Delta: Integer);
+begin
+  if not TCActive then Exit;
+  if TCDepth < MinIn then
+    raise Exception.Create('Target stack underflow while checking ' + TargetDefName);
+  TCDepth := TCDepth + Delta;
 end;
 
 (* Compile one token into the current target definition. *)
 procedure CompileTargetToken(Token: ShortString);
 var
   w: PTargetWord;
-  U, nm: ShortString;
-  n, p: Integer;
+  U, nm, t: ShortString;
+  n, p, nin, nout: Integer;
+  seenDash: Boolean;
 begin
   (* A "..." literal compiles a print-string (case preserved). *)
   if (Length(Token) >= 2) and (Token[1] = '"') and (Token[Length(Token)] = '"') then
   begin
     EmitTargetString(Copy(Token, 2, Length(Token) - 2));
-    Exit;
+    Exit;  (* prints only: no effect on the modelled stack *)
   end;
 
   U := UpperCase(Token);
+
+  (* "( in -- out )" declares the stack effect and turns on checking; a "( ... )"
+     without -- is an ordinary comment that is skipped. *)
+  if U = '(' then
+  begin
+    nin := 0; nout := 0; seenDash := False;
+    repeat
+      t := NextRawToken;
+      if (t = '') or (t = ')') then Break;
+      if t = '--' then seenDash := True
+      else if seenDash then Inc(nout) else Inc(nin);
+    until False;
+    if seenDash then
+    begin
+      w := TargetDict;  (* the word T: just created is the dictionary head *)
+      if w <> nil then
+      begin
+        w^.MinIn := nin;
+        w^.Delta := nout - nin;
+        w^.EffKnown := True;
+      end;
+      TCActive := True;
+      TCDepth := nin;
+      TCNOut := nout;
+      TCSP := 0;
+    end;
+    Exit;
+  end;
 
   (* Target definition terminator *)
   if U = 'T;' then
   begin
     EmitTargetCell(TOP_EXIT);
     TargetCompiling := False;
+    if TCActive then
+    begin
+      if TCSP <> 0 then
+        raise Exception.Create('Unbalanced control structure in ' + TargetDefName);
+      if TCDepth <> TCNOut then
+        raise Exception.Create('Body of ' + TargetDefName +
+          ' does not match its declared stack effect');
+      TCActive := False;
+    end;
     WriteLn('Target word ', TargetDefName, ' compiled at target address: $',
             IntToHex(FindTargetWord(TargetDefName)^.Addr, 4));
     Exit;
@@ -2663,6 +2744,16 @@ begin
     EmitTargetCell(TOP_ZBRANCH);
     PushD(MakeInt(TargetHeapPtr));  (* cell to patch *)
     EmitTargetCell(0);
+    if TCActive then
+    begin
+      TCUse(1, -1);                 (* pop the branch flag *)
+      if TCSP >= TC_MAX then
+        raise Exception.Create('Control nesting too deep in ' + TargetDefName);
+      TCStack[TCSP].Entry := TCDepth;
+      TCStack[TCSP].ThenEnd := 0;
+      TCStack[TCSP].HasElse := False;
+      Inc(TCSP);
+    end;
     Exit;
   end;
   if U = 'TELSE' then
@@ -2672,41 +2763,99 @@ begin
     PushD(MakeInt(TargetHeapPtr));  (* the TELSE cell, patched by TTHEN *)
     EmitTargetCell(0);
     PatchTargetCell(p, TargetHeapPtr);
+    if TCActive then
+    begin
+      TCStack[TCSP - 1].ThenEnd := TCDepth;   (* record then-arm result *)
+      TCStack[TCSP - 1].HasElse := True;
+      TCDepth := TCStack[TCSP - 1].Entry;     (* else arm restarts from entry *)
+    end;
     Exit;
   end;
   if U = 'TTHEN' then
   begin
     p := PopD.IntVal;
     PatchTargetCell(p, TargetHeapPtr);
+    if TCActive then
+    begin
+      Dec(TCSP);
+      if TCStack[TCSP].HasElse then
+      begin
+        if TCDepth <> TCStack[TCSP].ThenEnd then
+          raise Exception.Create('TIF and TELSE arms leave different depths in ' +
+            TargetDefName);
+      end
+      else if TCDepth <> TCStack[TCSP].Entry then
+        raise Exception.Create('TIF without TELSE must be stack-neutral in ' +
+          TargetDefName);
+    end;
     Exit;
   end;
   if U = 'TBEGIN' then
   begin
     PushD(MakeInt(TargetHeapPtr));  (* loop destination *)
+    if TCActive then
+    begin
+      if TCSP >= TC_MAX then
+        raise Exception.Create('Control nesting too deep in ' + TargetDefName);
+      TCStack[TCSP].Entry := TCDepth;
+      TCStack[TCSP].HasElse := False;
+      Inc(TCSP);
+    end;
     Exit;
   end;
   if U = 'TUNTIL' then
   begin
     EmitTargetCell(TOP_ZBRANCH);
     EmitTargetCell(PopD.IntVal);    (* branch back if false *)
+    if TCActive then
+    begin
+      TCUse(1, -1);                 (* pop the loop flag *)
+      Dec(TCSP);
+      if TCDepth <> TCStack[TCSP].Entry then
+        raise Exception.Create('TBEGIN/TUNTIL body not stack-neutral in ' +
+          TargetDefName);
+    end;
     Exit;
   end;
   if U = 'TAGAIN' then
   begin
     EmitTargetCell(TOP_BRANCH);
     EmitTargetCell(PopD.IntVal);
+    if TCActive then
+    begin
+      Dec(TCSP);
+      if TCDepth <> TCStack[TCSP].Entry then
+        raise Exception.Create('TBEGIN/TAGAIN body not stack-neutral in ' +
+          TargetDefName);
+    end;
     Exit;
   end;
   if U = 'TDO' then
   begin
     EmitTargetCell(TOP_DO);
     PushD(MakeInt(TargetHeapPtr));  (* loop top *)
+    if TCActive then
+    begin
+      TCUse(2, -2);                 (* consume limit and index *)
+      if TCSP >= TC_MAX then
+        raise Exception.Create('Control nesting too deep in ' + TargetDefName);
+      TCStack[TCSP].Entry := TCDepth;
+      TCStack[TCSP].HasElse := False;
+      Inc(TCSP);
+    end;
     Exit;
   end;
   if U = 'TLOOP' then
   begin
     EmitTargetCell(TOP_LOOP);
     EmitTargetCell(PopD.IntVal);
+    if TCActive then
+    begin
+      Dec(TCSP);
+      if TCDepth <> TCStack[TCSP].Entry then
+        raise Exception.Create('TDO/TLOOP body not stack-neutral in ' +
+          TargetDefName);
+    end;
     Exit;
   end;
   if U = 'TPOSTPONE' then
@@ -2716,6 +2865,13 @@ begin
     if w = nil then raise Exception.Create('TPOSTPONE: target word not found: ' + nm);
     if w^.IsPrimitive then EmitTargetCell(w^.Opcode)
     else begin EmitTargetCell(TOP_CALL); EmitTargetCell(w^.Addr); end;
+    if TCActive then
+    begin
+      if (not w^.IsPrimitive) and (not w^.EffKnown) then
+        raise Exception.Create(TargetDefName + ' calls ' + w^.Name +
+          ' which has no declared effect');
+      TCUse(w^.MinIn, w^.Delta);
+    end;
     Exit;
   end;
 
@@ -2730,6 +2886,13 @@ begin
       EmitTargetCell(TOP_CALL);
       EmitTargetCell(w^.Addr);
     end;
+    if TCActive then
+    begin
+      if (not w^.IsPrimitive) and (not w^.EffKnown) then
+        raise Exception.Create(TargetDefName + ' calls ' + w^.Name +
+          ' which has no declared effect');
+      TCUse(w^.MinIn, w^.Delta);
+    end;
     Exit;
   end;
 
@@ -2738,6 +2901,7 @@ begin
   begin
     EmitTargetCell(TOP_LIT);
     EmitTargetCell(n);
+    TCUse(0, 1);
     Exit;
   end;
 
@@ -2754,6 +2918,8 @@ begin
   AddTargetColon(nm, TargetHeapPtr);
   TargetDefName := UpperCase(nm);
   TargetCompiling := True;
+  TCActive := False;  (* checking stays off unless a ( -- ) effect is declared *)
+  TCSP := 0;
 end;
 
 procedure OpTargetCreate; (* TCREATE <name> ( -- ) header pointing at THERE *)
@@ -3684,6 +3850,8 @@ begin
         RSP := 0;
         State := 0;
         TargetCompiling := False;
+        TCActive := False;
+        TCSP := 0;
       end;
     end;
   end;

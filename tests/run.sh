@@ -55,6 +55,18 @@ if ! echo "$OUT" | grep -q '<0>'; then
   STATUS=1
 fi
 
+# Negative test: the stack-effect checker must reject a mismatched target word
+# at compile time, and the interpreter must recover and keep running.
+NEG=$("$TFC" < "$DIR/badeffect.fth")
+if ! echo "$NEG" | grep -q 'does not match its declared stack effect'; then
+  echo "CHECK FAILED: effect checker did not reject a bad definition" >&2
+  STATUS=1
+fi
+if ! echo "$NEG" | grep -q 'BADEFFECT-SURVIVED'; then
+  echo "CHECK FAILED: interpreter did not recover after a rejected definition" >&2
+  STATUS=1
+fi
+
 if [ "$STATUS" -eq 0 ]; then
   echo "CHECK PASSED"
 fi

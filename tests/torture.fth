@@ -240,6 +240,20 @@ TSEE SQUARE
 TSEE CUBE
 "mc-see" . 1 1 ?=
 
+\ --- Metacompiler stack-effect checking ---
+\ A ( in -- out ) comment turns on compile-time depth checking; the body must
+\ match the declared effect and every branch/loop must stay balanced.
+T: CHK ( a b -- c ) + T;
+"mc-eff" . 20 22 2 T' CHK RUN-TARGET 42 ?=
+T: CABS ( n -- n ) DUP 0 < TIF NEGATE TTHEN T;
+"mc-eff-if" . -5 1 T' CABS RUN-TARGET 5 ?=
+T: CSGN ( n -- n ) DUP 0 < TIF DROP -1 TELSE DROP 1 TTHEN T;
+"mc-eff-else" . -3 1 T' CSGN RUN-TARGET -1 ?=
+T: CSUM ( n -- n ) 0 SWAP 0 TDO I + TLOOP T;
+"mc-eff-loop" . 5 1 T' CSUM RUN-TARGET 10 ?=
+T: CDWN ( n -- n ) TBEGIN 1 - DUP 0 = TUNTIL T;
+"mc-eff-begin" . 3 1 T' CDWN RUN-TARGET 0 ?=
+
 "TORTURE-COMPLETE" .
 .S
 BYE
