@@ -79,6 +79,18 @@ var
   CompilePtr: Integer = 0;
   CompilingWordName: ShortString = '';
 
+  (* Branch and loop target cells hold a buffer index while compiling.
+     At ; each listed cell is relocated to point into the final code array. *)
+  BranchFixups: array[0..MAX_COMPILE_BUF - 1] of Integer;
+  BranchFixupCount: Integer = 0;
+
+  (* Parse area: the tokens of the line currently being processed.
+     Parsing words such as ' and VOCABULARY consume the next token from
+     here through NextRawToken. *)
+  ParseTokens: array of ShortString;
+  ParseCount: Integer = 0;
+  ParseIndex: Integer = 0;
+
   (* Internal Primitives *)
   pLit: PWord = nil;
   pBranch: PWord = nil;
@@ -86,7 +98,6 @@ var
   pDo: PWord = nil;
   pLoop: PWord = nil;
   pExit: PWord = nil;
-  pDoCol: PWord = nil;
   pCatchSuccess: PWord = nil;
 
 (* --- Memory Management Helpers --- *)
@@ -215,6 +226,21 @@ begin
   Result := w;
 end;
 
+(* --- Parse Area --- *)
+
+(* Return the next raw token from the line being processed, or '' when the
+   line is exhausted.  Parsing words use this to read their argument. *)
+function NextRawToken: ShortString;
+begin
+  if ParseIndex < ParseCount then
+  begin
+    Result := ParseTokens[ParseIndex];
+    Inc(ParseIndex);
+  end
+  else
+    Result := '';
+end;
+
 (* --- Direct Threading Engine --- *)
 
 procedure ExecuteEngine;
@@ -323,9 +349,10 @@ begin
   begin
     PushR(LimitVal);
     PushR(IndexVal);
-    IP := Target;
-  end;
-  Inc(IP);
+    IP := Target;        (* jump back to the first cell of the loop body *)
+  end
+  else
+    Inc(IP);             (* skip the target cell and continue after LOOP *)
 end;
 
 procedure OpI;
@@ -733,6 +760,12 @@ begin
   Inc(HeapPtr, v.IntVal);
 end;
 
+procedure CheckHeapRange(addr, size: Integer);
+begin
+  if (addr < 0) or (addr + size > HEAP_SIZE) then
+    raise Exception.Create('Heap address out of bounds');
+end;
+
 procedure OpStore; (* ! *)
 var
   vAddr, vVal: TForthValue;
@@ -740,6 +773,7 @@ var
 begin
   vAddr := PopD; vVal := PopD;
   addr := vAddr.DataAddr;
+  CheckHeapRange(addr, SizeOf(Integer));
   PInteger(@Heap[addr])^ := vVal.IntVal;
 end;
 
@@ -749,6 +783,7 @@ var
   val: Integer;
 begin
   vAddr := PopD;
+  CheckHeapRange(vAddr.DataAddr, SizeOf(Integer));
   val := PInteger(@Heap[vAddr.DataAddr])^;
   PushD(MakeInt(val));
 end;
@@ -758,6 +793,7 @@ var
   vAddr, vVal: TForthValue;
 begin
   vAddr := PopD; vVal := PopD;
+  CheckHeapRange(vAddr.DataAddr, 1);
   Heap[vAddr.DataAddr] := Byte(vVal.IntVal);
 end;
 
@@ -766,6 +802,7 @@ var
   vAddr: TForthValue;
 begin
   vAddr := PopD;
+  CheckHeapRange(vAddr.DataAddr, 1);
   PushD(MakeInt(Heap[vAddr.DataAddr]));
 end;
 
@@ -892,9 +929,12 @@ end;
 
 procedure OpCatchSuccess;
 var
-  vMarker, vThread, vSavedIP, vSavedDSP: TForthValue;
+  vThread, vSavedIP: TForthValue;
 begin
-  vMarker := PopR; vThread := PopR; vSavedIP := PopR; vSavedDSP := PopR;
+  PopR;                 (* discard CATCH marker *)
+  vThread := PopR;
+  vSavedIP := PopR;
+  PopR;                 (* discard saved DSP: success keeps the stack *)
   if vThread.CodeAddr <> nil then FreeMem(vThread.CodeAddr, 2 * SizeOf(PWord));
   IP := PPWord(vSavedIP.CodeAddr);
   PushD(MakeInt(0));
@@ -931,7 +971,7 @@ end;
 
 procedure OpThrow; (* ( error-code -- ) *)
 var
-  vCode, vMarker, vThread, vSavedIP, vSavedDSP: TForthValue;
+  vCode, vThread, vSavedIP, vSavedDSP: TForthValue;
   ErrCode: Integer;
   FoundFrame: Boolean;
 begin
@@ -960,7 +1000,10 @@ begin
 
   if FoundFrame then
   begin
-    vMarker := PopR; vThread := PopR; vSavedIP := PopR; vSavedDSP := PopR;
+    PopR;                 (* discard CATCH marker *)
+    vThread := PopR;
+    vSavedIP := PopR;
+    vSavedDSP := PopR;
     if vThread.CodeAddr <> nil then FreeMem(vThread.CodeAddr, 2 * SizeOf(PWord));
 
     while DSP > vSavedDSP.IntVal do OpDrop;
@@ -982,7 +1025,8 @@ var
   WordName: ShortString;
   w: PWord;
 begin
-  WordName := CompilingWordName;
+  WordName := NextRawToken;
+  if WordName = '' then raise Exception.Create('Tick (''): expected a word name');
   w := FindWord(WordName);
   if w = nil then raise Exception.Create('Word not found: ' + WordName);
   PushD(MakeCodeAddr(w));
@@ -1116,7 +1160,8 @@ var
   w: PWord;
 begin
   if State = 1 then raise Exception.Create('VOCABULARY cannot be used in compile mode');
-  VocabName := CompilingWordName;
+  VocabName := NextRawToken;
+  if VocabName = '' then raise Exception.Create('VOCABULARY: expected a name');
   wl := CreateWordList(VocabName);
   w := AddWord(VocabName, OpVocabRuntime);
   w^.Param := wl;
@@ -1124,10 +1169,21 @@ end;
 
 (* --- Colon Compiler & Control Structure Immediates --- *)
 
+(* Lay down a branch/loop target cell holding a buffer index, and record it
+   so OpSemicolon can relocate it into the final code array. *)
+procedure EmitTargetCell(TargetIndex: Integer);
+begin
+  BranchFixups[BranchFixupCount] := CompilePtr;
+  Inc(BranchFixupCount);
+  CompileBuffer[CompilePtr] := PWord(PtrInt(TargetIndex));
+  Inc(CompilePtr);
+end;
+
 procedure OpColon;
 begin
   State := 1;
   CompilePtr := 0;
+  BranchFixupCount := 0;
   CompilingWordName := '';
 end;
 
@@ -1135,7 +1191,7 @@ procedure OpSemicolon;
 var
   NewW: PWord;
   CodeArray: PPWord;
-  i: Integer;
+  i, f, idx: Integer;
 begin
   CompileBuffer[CompilePtr] := pExit;
   Inc(CompilePtr);
@@ -1143,6 +1199,15 @@ begin
   GetMem(CodeArray, CompilePtr * SizeOf(PWord));
   for i := 0 to CompilePtr - 1 do
     PPWord(PByte(CodeArray) + i * SizeOf(PWord))^ := CompileBuffer[i];
+
+  (* Relocate branch/loop targets from buffer indices to code-array cells. *)
+  for i := 0 to BranchFixupCount - 1 do
+  begin
+    f := BranchFixups[i];
+    idx := PtrInt(PPWord(PByte(CodeArray) + f * SizeOf(PWord))^);
+    PPWord(PByte(CodeArray) + f * SizeOf(PWord))^ :=
+      PWord(PByte(CodeArray) + idx * SizeOf(PWord));
+  end;
 
   NewW := AddWord(CompilingWordName, OpDoCol);
   NewW^.Param := CodeArray;
@@ -1154,52 +1219,64 @@ procedure OpIf;
 begin
   if State <> 1 then raise Exception.Create('IF only allowed in compilation mode');
   CompileBuffer[CompilePtr] := p0Branch; Inc(CompilePtr);
-  PushR(MakeCodeAddr(@CompileBuffer[CompilePtr]));
-  CompileBuffer[CompilePtr] := nil; Inc(CompilePtr);
+  PushR(MakeInt(CompilePtr));   (* remember the target cell to patch *)
+  EmitTargetCell(0);            (* placeholder, resolved by ELSE/THEN *)
 end;
 
 procedure OpElse;
 var
   v: TForthValue;
-  TargetPtr: PPWord;
+  IfCell: Integer;
 begin
   if State <> 1 then raise Exception.Create('ELSE only allowed in compilation mode');
   CompileBuffer[CompilePtr] := pBranch; Inc(CompilePtr);
-  v := PopR;
-  TargetPtr := PPWord(v.CodeAddr);
-  PushR(MakeCodeAddr(@CompileBuffer[CompilePtr]));
-  CompileBuffer[CompilePtr] := nil; Inc(CompilePtr);
-  TargetPtr^ := PWord(@CompileBuffer[CompilePtr]);
+  v := PopR; IfCell := v.IntVal;
+  PushR(MakeInt(CompilePtr));   (* the ELSE branch cell, patched by THEN *)
+  EmitTargetCell(0);
+  (* IF's false branch lands at the start of the ELSE part *)
+  CompileBuffer[IfCell] := PWord(PtrInt(CompilePtr));
 end;
 
 procedure OpThen;
 var
   v: TForthValue;
-  TargetPtr: PPWord;
 begin
   if State <> 1 then raise Exception.Create('THEN only allowed in compilation mode');
   v := PopR;
-  TargetPtr := PPWord(v.CodeAddr);
-  TargetPtr^ := PWord(@CompileBuffer[CompilePtr]);
+  CompileBuffer[v.IntVal] := PWord(PtrInt(CompilePtr));
 end;
 
 procedure OpCompDo;
 begin
   if State <> 1 then raise Exception.Create('DO only allowed in compilation mode');
   CompileBuffer[CompilePtr] := pDo; Inc(CompilePtr);
-  PushR(MakeCodeAddr(@CompileBuffer[CompilePtr]));
+  PushR(MakeInt(CompilePtr));   (* loop top: first cell of the body *)
 end;
 
 procedure OpCompLoop;
 var
   v: TForthValue;
-  LoopTop: PPWord;
 begin
   if State <> 1 then raise Exception.Create('LOOP only allowed in compilation mode');
   CompileBuffer[CompilePtr] := pLoop; Inc(CompilePtr);
   v := PopR;
-  LoopTop := PPWord(v.CodeAddr);
-  CompileBuffer[CompilePtr] := PWord(LoopTop); Inc(CompilePtr);
+  EmitTargetCell(v.IntVal);     (* branch back to the loop top *)
+end;
+
+(* --- Comments --- *)
+
+procedure OpLineComment; (* \ ... end of line *)
+begin
+  ParseIndex := ParseCount;
+end;
+
+procedure OpParenComment; (* ( ... ) *)
+var
+  Token: ShortString;
+begin
+  repeat
+    Token := NextRawToken;
+  until (Token = '') or (Pos(')', Token) > 0);
 end;
 
 (* --- Dictionary Initialization --- *)
@@ -1211,7 +1288,7 @@ begin
   SearchOrderCount := 1;
   SearchOrder[1] := ForthWordList;
 
-  pDoCol        := AddWord('(DOCOL)', OpDoCol);
+  AddWord('(DOCOL)', OpDoCol);
   pExit         := AddWord('EXIT', OpExit);
   pLit          := AddWord('(LIT)', OpLit);
   pBranch       := AddWord('(BRANCH)', OpBranch);
@@ -1304,6 +1381,10 @@ begin
   AddWord('LOOP', OpCompLoop, True);
   AddWord('I', OpI);
   AddWord('J', OpJ);
+
+  (* Comments *)
+  AddWord('\', OpLineComment, True);
+  AddWord('(', OpParenComment, True);
 end;
 
 (* --- Token Processing & Parser --- *)
@@ -1330,18 +1411,13 @@ begin
   begin
     if State = 0 then
     begin
-      if @w^.Code = @OpDoCol then
-      begin
-        SingleCode[0] := w;
-        SingleCode[1] := nil;
-        IP := @SingleCode[0];
-        ExecuteEngine;
-      end
-      else
-      begin
-        W := w;
-        w^.Code();
-      end;
+      (* Run every interpreted word through the engine so that words which
+         redirect IP (EXECUTE, CATCH, THROW) behave the same at the top
+         level as they do inside a colon definition. *)
+      SingleCode[0] := w;
+      SingleCode[1] := nil;
+      IP := @SingleCode[0];
+      ExecuteEngine;
     end
     else
     begin
@@ -1396,16 +1472,34 @@ end;
 
 procedure ProcessLine(Line: String);
 var
-  i, len: Integer;
+  i, len, n: Integer;
   Token: ShortString;
   InString: Boolean;
+  toks: array of ShortString;
+  savedToks: array of ShortString;
+  savedCount, savedIndex: Integer;
+
+  procedure Emit;
+  begin
+    if Token <> '' then
+    begin
+      SetLength(toks, n + 1);
+      toks[n] := Token;
+      Inc(n);
+      Token := '';
+    end;
+  end;
+
 begin
-  i := 1;
-  len := Length(Line);
+  (* Split the line into tokens first, keeping quoted strings intact.
+     Buffering the whole line lets parsing words read ahead with
+     NextRawToken. *)
+  SetLength(toks, 0);
+  n := 0;
   Token := '';
   InString := False;
-
-  while i <= len do
+  len := Length(Line);
+  for i := 1 to len do
   begin
     if Line[i] = '"' then
     begin
@@ -1413,19 +1507,28 @@ begin
       Token := Token + Line[i];
     end
     else if (Line[i] <= ' ') and not InString then
-    begin
-      if Token <> '' then
-      begin
-        ProcessToken(Token);
-        Token := '';
-      end;
-    end
+      Emit
     else
       Token := Token + Line[i];
-    Inc(i);
   end;
+  Emit;
 
-  if Token <> '' then ProcessToken(Token);
+  (* Process the buffered tokens, saving any parse area already in flight
+     so INCLUDE and RUN can reenter ProcessLine safely. *)
+  savedToks := ParseTokens;
+  savedCount := ParseCount;
+  savedIndex := ParseIndex;
+  ParseTokens := toks;
+  ParseCount := n;
+  ParseIndex := 0;
+  try
+    while ParseIndex < ParseCount do
+      ProcessToken(NextRawToken);
+  finally
+    ParseTokens := savedToks;
+    ParseCount := savedCount;
+    ParseIndex := savedIndex;
+  end;
 end;
 
 (* --- Main Interactive REPL Entry Point --- *)

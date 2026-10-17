@@ -1,0 +1,104 @@
+\ Torture / exerciser script for the Typed Forth Calculator.
+\ Each test prints a label followed by PASS or FAIL. The test runner
+\ fails the build if any FAIL, ERROR, or unknown word appears, and if
+\ the final TORTURE-COMPLETE marker and empty-stack report are missing.
+\ Every test must leave the data stack balanced.
+
+\ ?= compares the top two values and reports the result.
+: ?= = IF "PASS" . ELSE "FAIL" . THEN ;
+
+\ --- Integer arithmetic ---
+"int-add" . 2 3 + 5 ?=
+"int-sub" . 10 4 - 6 ?=
+"int-mul" . 6 7 * 42 ?=
+"int-div" . 20 6 / 3 ?=
+"int-mod" . 17 5 MOD 2 ?=
+"int-neg" . 0 5 - -5 ?=
+
+\ --- Real arithmetic and mixed promotion ---
+"real-div" . 7.0 2.0 / 3.5 ?=
+"mix-mul" . 5 2.0 * 10.0 ?=
+"mix-add" . 1.5 2 + 3.5 ?=
+
+\ --- Comparisons ---
+"lt" . 3 5 < -1 ?=
+"gt" . 5 3 > -1 ?=
+"eq" . 4 4 = -1 ?=
+"neq" . 4 5 = 0 ?=
+
+\ --- Stack shuffling ---
+"dup" . 5 DUP + 10 ?=
+"swap" . 1 2 SWAP - 1 ?=
+"over" . 10 20 OVER + + 40 ?=
+"drop" . 1 2 DROP 1 ?=
+"pick" . 11 22 33 2 PICK 11 ?= DROP DROP DROP
+"roll" . 1 2 3 2 ROLL 1 ?= DROP DROP
+
+\ --- Return stack ---
+"to-r" . 5 >R R> 5 ?=
+"r-fetch" . 9 >R R@ R> + 18 ?=
+
+\ --- Advanced math ---
+"sin0" . 0 SIN 0.0 ?=
+"cos0" . 0 COS 1.0 ?=
+"sqrt9" . 9 SQRT 3.0 ?=
+"pow" . 2 10 POW 1024.0 ?=
+
+\ --- String words ---
+"concat" . "AB" "CD" CONCAT "ABCD" ?=
+"strlen" . "HELLO" STRLEN 5 ?=
+"substr" . "HELLO" 2 3 SUBSTR "ELL" ?=
+"to-str" . 42 >STR "42" ?=
+"to-int" . "123" >INT 123 ?=
+"to-real" . "2.5" >REAL 2.5 ?=
+
+\ --- Heap memory ---
+"store-fetch" . HERE DUP 1234 SWAP ! @ 1234 ?=
+"cstore-fetch" . HERE DUP 65 SWAP C! C@ 65 ?=
+"allot" . HERE >INT 8 ALLOT HERE >INT SWAP - 8 ?=
+
+\ --- Colon definitions, nesting, control flow ---
+: SQ DUP * ;
+: QUAD SQ SQ ;
+"nest" . 2 QUAD 16 ?=
+
+: ABSX DUP 0 < IF 0 SWAP - THEN ;
+"if" . -5 ABSX 5 ?=
+"if2" . 5 ABSX 5 ?=
+
+: SGN DUP 0 < IF DROP -1 ELSE DROP 1 THEN ;
+"else-neg" . -3 SGN -1 ?=
+"else-pos" . 7 SGN 1 ?=
+
+\ --- Loops (counted) ---
+: SUM10 0 11 1 DO I + LOOP ;
+"loop-sum" . SUM10 55 ?=
+
+: BIGLOOP 0 1000 0 DO 1 + LOOP ;
+"loop-big" . BIGLOOP 1000 ?=
+
+\ Nested loops exercise I and J.
+: NESTED 0 3 0 DO 3 0 DO 1 + LOOP LOOP ;
+"loop-nested" . NESTED 9 ?=
+
+\ --- Tick, EXECUTE, CATCH / THROW ---
+: GOOD42 42 ;
+: THROWER 99 THROW ;
+"execute" . ' GOOD42 EXECUTE 42 ?=
+"catch-throw" . ' THROWER CATCH 99 ?=
+"catch-ok" . ' GOOD42 CATCH 0 ?= DROP
+
+\ --- Vocabularies ---
+VOCABULARY TOOLS
+ALSO TOOLS DEFINITIONS
+: TOOLWORD 123 ;
+"vocab" . TOOLWORD 123 ?=
+ONLY FORTH
+
+\ --- String allocation stress (no leak / no crash expected) ---
+: STRSTRESS 0 100 0 DO "x" DROP 1 + LOOP ;
+"str-stress" . STRSTRESS 100 ?=
+
+"TORTURE-COMPLETE" .
+.S
+BYE

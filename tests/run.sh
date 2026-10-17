@@ -1,0 +1,54 @@
+#!/bin/sh
+# Run the torture script through tfc and validate the output.
+# Fails if any test reports FAIL, if the interpreter prints an error or an
+# unknown word, if it does not run to completion, or if the data stack is
+# not empty at the end.
+
+set -eu
+
+DIR=$(dirname "$0")
+TFC="$DIR/../tfc"
+SCRIPT="$DIR/torture.fth"
+
+if [ ! -x "$TFC" ]; then
+  echo "run.sh: $TFC not built" >&2
+  exit 1
+fi
+
+OUT=$("$TFC" < "$SCRIPT")
+STATUS=0
+
+echo "$OUT"
+echo "----------------------------------------"
+
+if echo "$OUT" | grep -q 'FAIL'; then
+  echo "CHECK FAILED: a test reported FAIL" >&2
+  STATUS=1
+fi
+
+if echo "$OUT" | grep -q 'Unknown word'; then
+  echo "CHECK FAILED: unknown word encountered" >&2
+  STATUS=1
+fi
+
+if echo "$OUT" | grep -q 'ERROR:'; then
+  echo "CHECK FAILED: interpreter reported an error" >&2
+  STATUS=1
+fi
+
+if ! echo "$OUT" | grep -q 'TORTURE-COMPLETE'; then
+  echo "CHECK FAILED: script did not run to completion" >&2
+  STATUS=1
+fi
+
+# The last .S must report an empty stack: "<0> ".
+if ! echo "$OUT" | grep -q '<0>'; then
+  echo "CHECK FAILED: data stack was not empty at end" >&2
+  STATUS=1
+fi
+
+if [ "$STATUS" -eq 0 ]; then
+  echo "CHECK PASSED"
+fi
+
+exit "$STATUS"
