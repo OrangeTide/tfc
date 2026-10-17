@@ -1,6 +1,10 @@
 program TypedForthCalculator;
 
-{$H-} // Ensure shortstring standard compatibility
+{$IFDEF FPC}
+  {$MODE DELPHI}
+{$ENDIF}
+
+{$H-} (* Ensure shortstring standard compatibility *)
 
 uses
   SysUtils, Math;
@@ -9,7 +13,7 @@ type
   TForthType = (ftInteger, ftReal, ftString, ftCodeAddr, ftDataAddr);
   PShortString = ^ShortString;
 
-  // Typed variant record for stack elements
+  (* Typed variant record for stack elements *)
   TForthValue = record
     case VType: TForthType of
       ftInteger:  (IntVal: Integer);
@@ -24,12 +28,12 @@ type
   PPWord = ^PWord;
   TWordProc = procedure;
 
-  // Linked list dictionary structure
+  (* Linked list dictionary structure *)
   TWord = record
     Name: ShortString;
     Prev: PWord;
     Code: TWordProc;
-    Param: Pointer;       // Pointer to compiled array of PWord (for colon words)
+    Param: Pointer;       (* Pointer to compiled array of PWord (for colon words) *)
     IsImmediate: Boolean;
   end;
 
@@ -44,38 +48,38 @@ const
   HEAP_SIZE = 65536;
   MAX_COMPILE_BUF = 1024;
   MAX_ORDER = 16;
-  CATCH_MARKER = $43415443; // Magic Marker 'CATC'
+  CATCH_MARKER = $43415443; (* Magic Marker 'CATC' *)
 
 var
-  // Dual Stacks
+  (* Dual Stacks *)
   DStack: array[1..MAX_STACK] of TForthValue;
   DSP: Integer = 0;
 
   RStack: array[1..MAX_STACK] of TForthValue;
   RSP: Integer = 0;
 
-  // Direct Threading Registers
+  (* Direct Threading Registers *)
   IP: PPWord = nil;
   W: PWord = nil;
   EngineRunning: Boolean = False;
 
-  // Dictionary & Vocabularies
+  (* Dictionary & Vocabularies *)
   ForthWordList: PWordList = nil;
   CurrentWordList: PWordList = nil;
   SearchOrder: array[1..MAX_ORDER] of PWordList;
   SearchOrderCount: Integer = 0;
 
-  // Heap Memory
+  (* Heap Memory *)
   Heap: array[0..HEAP_SIZE - 1] of Byte;
   HeapPtr: Integer = 0;
 
-  // Compiler State
-  State: Integer = 0; // 0 = Interpret, 1 = Compile
+  (* Compiler State *)
+  State: Integer = 0; (* 0 = Interpret, 1 = Compile *)
   CompileBuffer: array[0..MAX_COMPILE_BUF - 1] of PWord;
   CompilePtr: Integer = 0;
   CompilingWordName: ShortString = '';
 
-  // Internal Primitives
+  (* Internal Primitives *)
   pLit: PWord = nil;
   pBranch: PWord = nil;
   p0Branch: PWord = nil;
@@ -85,7 +89,7 @@ var
   pDoCol: PWord = nil;
   pCatchSuccess: PWord = nil;
 
-// --- Memory Management Helpers ---
+(* --- Memory Management Helpers --- *)
 
 procedure FreeValue(var v: TForthValue);
 begin
@@ -137,7 +141,7 @@ begin
   Result.DataAddr := addr;
 end;
 
-// --- Stack Operations ---
+(* --- Stack Operations --- *)
 
 procedure PushD(v: TForthValue);
 begin
@@ -167,7 +171,7 @@ begin
   Dec(RSP);
 end;
 
-// --- Wordlist & Search Order Helpers ---
+(* --- Wordlist & Search Order Helpers --- *)
 
 function CreateWordList(const Name: ShortString): PWordList;
 begin
@@ -211,7 +215,7 @@ begin
   Result := w;
 end;
 
-// --- Direct Threading Engine ---
+(* --- Direct Threading Engine --- *)
 
 procedure ExecuteEngine;
 var
@@ -292,7 +296,7 @@ begin
     IP := Target;
 end;
 
-// --- Runtime Loop Control ---
+(* --- Runtime Loop Control --- *)
 
 procedure OpDo;
 var
@@ -334,7 +338,7 @@ begin
   if RSP >= 3 then PushD(CloneValue(RStack[RSP - 2]));
 end;
 
-// --- Implicit Type Conversion & Math ---
+(* --- Implicit Type Conversion & Math --- *)
 
 procedure MatchMathTypes(var v1, v2: TForthValue);
 begin
@@ -450,7 +454,7 @@ begin
   if gt then PushD(MakeInt(-1)) else PushD(MakeInt(0));
 end;
 
-// --- Advanced Math Primitives ---
+(* --- Advanced Math Primitives --- *)
 
 procedure OpSin;
 var
@@ -511,7 +515,7 @@ begin
   PushD(MakeReal(Power(b, e)));
 end;
 
-// --- Stack Operations ---
+(* --- Stack Operations --- *)
 
 procedure OpDrop;
 var
@@ -585,7 +589,7 @@ begin
   PushD(CloneValue(RStack[RSP]));
 end;
 
-// --- Explicit Type Conversions & Strings ---
+(* --- Explicit Type Conversions & Strings --- *)
 
 procedure OpToInt;
 var
@@ -673,7 +677,7 @@ begin
   PushD(MakeString(sub));
 end;
 
-// --- Printing ---
+(* --- Printing --- *)
 
 procedure OpPrint;
 var
@@ -713,7 +717,7 @@ begin
   WriteLn;
 end;
 
-// --- Memory & Heap ---
+(* --- Memory & Heap --- *)
 
 procedure OpHere;
 begin
@@ -729,7 +733,7 @@ begin
   Inc(HeapPtr, v.IntVal);
 end;
 
-procedure OpStore; // !
+procedure OpStore; (* ! *)
 var
   vAddr, vVal: TForthValue;
   addr: Integer;
@@ -739,7 +743,7 @@ begin
   PInteger(@Heap[addr])^ := vVal.IntVal;
 end;
 
-procedure OpFetch; // @
+procedure OpFetch; (* @ *)
 var
   vAddr: TForthValue;
   val: Integer;
@@ -749,7 +753,7 @@ begin
   PushD(MakeInt(val));
 end;
 
-procedure OpCStore; // C!
+procedure OpCStore; (* C! *)
 var
   vAddr, vVal: TForthValue;
 begin
@@ -757,7 +761,7 @@ begin
   Heap[vAddr.DataAddr] := Byte(vVal.IntVal);
 end;
 
-procedure OpCFetch; // C@
+procedure OpCFetch; (* C@ *)
 var
   vAddr: TForthValue;
 begin
@@ -765,7 +769,7 @@ begin
   PushD(MakeInt(Heap[vAddr.DataAddr]));
 end;
 
-// --- File I/O & Script Parsing ---
+(* --- File I/O & Script Parsing --- *)
 
 procedure ProcessLine(Line: String); forward;
 
@@ -807,7 +811,7 @@ begin
   end;
 end;
 
-procedure OpOpenFile; // ( filename-str mode-int -- handle-int )
+procedure OpOpenFile; (* ( filename-str mode-int -- handle-int ) *)
 var
   vMode, vName: TForthValue;
   F: ^TextFile;
@@ -833,14 +837,14 @@ begin
   PushD(MakeInt(PtruInt(F)));
 end;
 
-procedure OpCloseFile; // ( handle-int -- )
+procedure OpCloseFile; (* ( handle-int -- ) *)
 var
   vHandle: TForthValue;
   F: ^TextFile;
 begin
   vHandle := PopD;
   if vHandle.VType <> ftInteger then raise Exception.Create('CLOSE-FILE requires file handle');
-  F := Ptr(vHandle.IntVal);
+  F := Pointer(vHandle.IntVal);
   if F <> nil then
   begin
     CloseFile(F^);
@@ -848,7 +852,7 @@ begin
   end;
 end;
 
-procedure OpReadLine; // ( handle-int -- line-str eof-flag )
+procedure OpReadLine; (* ( handle-int -- line-str eof-flag ) *)
 var
   vHandle: TForthValue;
   F: ^TextFile;
@@ -858,7 +862,7 @@ begin
   vHandle := PopD;
   if vHandle.VType <> ftInteger then raise Exception.Create('READ-LINE requires file handle');
 
-  F := Ptr(vHandle.IntVal);
+  F := Pointer(vHandle.IntVal);
   Line := ''; IsEof := 0;
 
   if (F <> nil) and not Eof(F^) then
@@ -870,7 +874,7 @@ begin
   PushD(MakeInt(IsEof));
 end;
 
-procedure OpWriteLine; // ( str handle-int -- )
+procedure OpWriteLine; (* ( str handle-int -- ) *)
 var
   vHandle, vStr: TForthValue;
   F: ^TextFile;
@@ -879,12 +883,12 @@ begin
   if (vStr.VType <> ftString) or (vHandle.VType <> ftInteger) then
     raise Exception.Create('WRITE-LINE needs: "text" handle');
 
-  F := Ptr(vHandle.IntVal);
+  F := Pointer(vHandle.IntVal);
   if F <> nil then WriteLn(F^, vStr.StrPtr^);
   FreeValue(vStr);
 end;
 
-// --- Exception Handling (CATCH / THROW) ---
+(* --- Exception Handling (CATCH / THROW) --- *)
 
 procedure OpCatchSuccess;
 var
@@ -896,7 +900,7 @@ begin
   PushD(MakeInt(0));
 end;
 
-procedure OpCatch; // ( xt -- exception-code | 0 )
+procedure OpCatch; (* ( xt -- exception-code | 0 ) *)
 var
   vXT: TForthValue;
   xt: PWord;
@@ -925,7 +929,7 @@ begin
   IP := CatchThread;
 end;
 
-procedure OpThrow; // ( error-code -- )
+procedure OpThrow; (* ( error-code -- ) *)
 var
   vCode, vMarker, vThread, vSavedIP, vSavedDSP: TForthValue;
   ErrCode: Integer;
@@ -973,7 +977,7 @@ begin
   end;
 end;
 
-procedure OpTick; // ( "name" -- xt )
+procedure OpTick; (* ( "name" -- xt ) *)
 var
   WordName: ShortString;
   w: PWord;
@@ -984,7 +988,7 @@ begin
   PushD(MakeCodeAddr(w));
 end;
 
-procedure OpExecute; // ( xt -- )
+procedure OpExecute; (* ( xt -- ) *)
 var
   vXT: TForthValue;
   w: PWord;
@@ -1014,9 +1018,9 @@ begin
   end;
 end;
 
-// --- Vocabularies & Search Order Primitives ---
+(* --- Vocabularies & Search Order Primitives --- *)
 
-procedure OpWordList; // ( -- wid )
+procedure OpWordList; (* ( -- wid ) *)
 var
   wl: PWordList;
 begin
@@ -1024,12 +1028,12 @@ begin
   PushD(MakeDataAddr(PtruInt(wl)));
 end;
 
-procedure OpGetCurrent; // ( -- wid )
+procedure OpGetCurrent; (* ( -- wid ) *)
 begin
   PushD(MakeDataAddr(PtruInt(CurrentWordList)));
 end;
 
-procedure OpSetCurrent; // ( wid -- )
+procedure OpSetCurrent; (* ( wid -- ) *)
 var
   v: TForthValue;
 begin
@@ -1118,7 +1122,7 @@ begin
   w^.Param := wl;
 end;
 
-// --- Colon Compiler & Control Structure Immediates ---
+(* --- Colon Compiler & Control Structure Immediates --- *)
 
 procedure OpColon;
 begin
@@ -1198,7 +1202,7 @@ begin
   CompileBuffer[CompilePtr] := PWord(LoopTop); Inc(CompilePtr);
 end;
 
-// --- Dictionary Initialization ---
+(* --- Dictionary Initialization --- *)
 
 procedure InitDictionary;
 begin
@@ -1216,7 +1220,7 @@ begin
   pLoop         := AddWord('(LOOP)', OpLoop);
   pCatchSuccess := AddWord('(CATCH-SUCCESS)', OpCatchSuccess);
 
-  // Stack Shuffling
+  (* Stack Shuffling *)
   AddWord('DROP', OpDrop);
   AddWord('DUP', OpDup);
   AddWord('SWAP', OpSwap);
@@ -1227,7 +1231,7 @@ begin
   AddWord('R>', OpRFrom);
   AddWord('R@', OpRFetch);
 
-  // Math & Logic
+  (* Math & Logic *)
   AddWord('+', OpAdd);
   AddWord('-', OpSub);
   AddWord('*', OpMul);
@@ -1237,13 +1241,13 @@ begin
   AddWord('<', OpLessThan);
   AddWord('>', OpGreaterThan);
 
-  // Advanced Math
+  (* Advanced Math *)
   AddWord('SIN', OpSin);
   AddWord('COS', OpCos);
   AddWord('SQRT', OpSqrt);
   AddWord('POW', OpPow);
 
-  // Conversions & Strings
+  (* Conversions & Strings *)
   AddWord('>INT', OpToInt);
   AddWord('>REAL', OpToReal);
   AddWord('>STR', OpToStr);
@@ -1251,12 +1255,12 @@ begin
   AddWord('CONCAT', OpConcat);
   AddWord('SUBSTR', OpSubstr);
 
-  // Output
+  (* Output *)
   AddWord('.', OpPrint);
   AddWord('CR', OpCR);
   AddWord('.S', OpDotS);
 
-  // Memory / Heap
+  (* Memory / Heap *)
   AddWord('HERE', OpHere);
   AddWord('ALLOT', OpAllot);
   AddWord('!', OpStore);
@@ -1264,20 +1268,20 @@ begin
   AddWord('C!', OpCStore);
   AddWord('C@', OpCFetch);
 
-  // File I/O & Scripting
+  (* File I/O & Scripting *)
   AddWord('INCLUDE', OpInclude);
   AddWord('OPEN-FILE', OpOpenFile);
   AddWord('CLOSE-FILE', OpCloseFile);
   AddWord('READ-LINE', OpReadLine);
   AddWord('WRITE-LINE', OpWriteLine);
 
-  // Exception Handling
+  (* Exception Handling *)
   AddWord('CATCH', OpCatch);
   AddWord('THROW', OpThrow);
-  AddWord("'", OpTick);
+  AddWord('''', OpTick);
   AddWord('EXECUTE', OpExecute);
 
-  // Vocabularies
+  (* Vocabularies *)
   AddWord('WORDLIST', OpWordList);
   AddWord('GET-CURRENT', OpGetCurrent);
   AddWord('SET-CURRENT', OpSetCurrent);
@@ -1290,7 +1294,7 @@ begin
   AddWord('ORDER', OpOrder);
   AddWord('VOCABULARY', OpVocabulary);
 
-  // Compiler Control Immediates
+  (* Compiler Control Immediates *)
   AddWord(':', OpColon);
   AddWord(';', OpSemicolon, True);
   AddWord('IF', OpIf, True);
@@ -1302,7 +1306,7 @@ begin
   AddWord('J', OpJ);
 end;
 
-// --- Token Processing & Parser ---
+(* --- Token Processing & Parser --- *)
 
 procedure ProcessToken(Token: ShortString);
 var
@@ -1415,7 +1419,7 @@ begin
         ProcessToken(Token);
         Token := '';
       end;
-    end;
+    end
     else
       Token := Token + Line[i];
     Inc(i);
@@ -1424,20 +1428,26 @@ begin
   if Token <> '' then ProcessToken(Token);
 end;
 
-// --- Main Interactive REPL Entry Point ---
+(* --- Main Interactive REPL Entry Point --- *)
 
 var
   InputLine: String;
+  SavedDSP: Integer;
+  i: Integer;
 begin
   InitDictionary;
   WriteLn('Complete Typed Dual-Stack Direct-Threaded Forth Engine Ready.');
   WriteLn('Enter Forth commands (e.g. 10 2.5 + . or : SQUARE DUP * ; 5 SQUARE .)');
+  WriteLn('Enter ''BYE'' to quit.');
 
   while True do
   begin
     if State = 0 then Write('ok> ') else Write('compiling> ');
     ReadLn(InputLine);
-    if UpperCase(Trim(InputLine)) = 'QUIT' then Break;
+    if UpperCase(Trim(InputLine)) = 'BYE' then Break;
+
+    (* Record stack checkpoint before executing line *)
+    SavedDSP := DSP;
 
     try
       ProcessLine(InputLine);
@@ -1446,7 +1456,15 @@ begin
       on E: Exception do
       begin
         WriteLn('ERROR: ', E.Message);
-        DSP := 0;
+
+        (* Reset DSP for exception unwinding. *)
+        for i := DSP downto SavedDSP + 1 do
+          FreeValue(DStack[i]);
+
+        (* Roll back DSP to pre-line checkpoint *)
+        DSP := SavedDSP;
+
+        (* Reset Return Stack and compilation state *)
         RSP := 0;
         State := 0;
       end;
