@@ -1119,6 +1119,11 @@ begin
   WriteLn;
 end;
 
+procedure OpDepth; (* DEPTH ( -- n ) number of items on the data stack *)
+begin
+  PushD(MakeInt(DSP));
+end;
+
 procedure OpDotS;
 var
   i: Integer;
@@ -1199,6 +1204,28 @@ begin
   vAddr := PopD;
   CheckHeapRange(vAddr.DataAddr, 1);
   PushD(MakeInt(Heap[vAddr.DataAddr]));
+end;
+
+(* Real (8-byte) access to the byte heap, for numeric arrays. `!`/`@` store
+   integers, so vectors and matrices of reals use these. *)
+procedure OpFStore; (* F! ( r addr -- ) *)
+var
+  vAddr, vVal: TForthValue;
+  addr: Integer;
+begin
+  vAddr := PopD; vVal := PopD;
+  addr := vAddr.DataAddr;
+  CheckHeapRange(addr, SizeOf(Double));
+  PDouble(@Heap[addr])^ := AsReal(vVal, 'F!');
+end;
+
+procedure OpFFetch; (* F@ ( addr -- r ) *)
+var
+  vAddr: TForthValue;
+begin
+  vAddr := PopD;
+  CheckHeapRange(vAddr.DataAddr, SizeOf(Double));
+  PushD(MakeReal(PDouble(@Heap[vAddr.DataAddr])^));
 end;
 
 (* --- File I/O & Script Parsing --- *)
@@ -4456,6 +4483,7 @@ begin
   AddWord('.', @OpPrint);
   AddWord('CR', @OpCR);
   AddWord('.S', @OpDotS);
+  AddWord('DEPTH', @OpDepth);
 
   (* Memory / Heap *)
   AddWord('HERE', @OpHere);
@@ -4464,6 +4492,8 @@ begin
   AddWord('@', @OpFetch);
   AddWord('C!', @OpCStore);
   AddWord('C@', @OpCFetch);
+  AddWord('F!', @OpFStore);
+  AddWord('F@', @OpFFetch);
 
   (* File I/O & Scripting *)
   AddWord('INCLUDE', @OpInclude);

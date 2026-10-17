@@ -401,6 +401,23 @@ T: MABS DUP 0 < MIF 0 SWAP - MTHEN T;
 "mc-macro-neg" . -7 1 T' MABS RUN-TARGET 7 ?=
 "mc-macro-pos" . 9 1 T' MABS RUN-TARGET 9 ?=
 
+\ --- Linear algebra module (vectors and matrices over objects) ---
+"linalg.fth" INCLUDE
+: LA-DOT 1.0 2.0 3.0 3 >VEC 4.0 5.0 6.0 3 >VEC .dot ;
+"la-dot" . LA-DOT 32.0 ?=
+: LA-VEC 1.0 2.0 3.0 3 >VEC { v } 1 v v@ v .destroy ;
+"la-vec" . LA-VEC 2.0 ?=
+: LA-BRK [ 7.0 8.0 ] { w } 0 w v@ 1 w v@ + w .destroy ;
+"la-bracket" . LA-BRK 15.0 ?=
+: LA-ID 3 IDENTITY { m } 1 1 m m@ 0 1 m m@ + m .destroy ;
+"la-identity" . LA-ID 1.0 ?=
+: LA-TR 10.0 20.0 30.0 TRANSLATE { t } 1 3 t m@ t .destroy ;
+"la-translate" . LA-TR 20.0 ?=
+: LA-APPLY 2.0 3.0 2 >VEC 2 IDENTITY .apply { r } 0 r v@ 1 r v@ + r .destroy ;
+"la-apply" . LA-APPLY 5.0 ?=
+: LA-MUL 2 IDENTITY 2 IDENTITY .mul { p } 0 0 p m@ 1 1 p m@ + p .destroy ;
+"la-mul" . LA-MUL 2.0 ?=
+
 "TORTURE-COMPLETE" .
 .S
 BYE
