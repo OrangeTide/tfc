@@ -110,6 +110,7 @@ ONLY FORTH
 
 \ --- Stack inspector (non-destructive) ---
 "inspect" . 1 2 3 .TYPES + + 6 ?=
+"words" . WORDS 1 1 ?=
 
 "TORTURE-COMPLETE" .
 .S

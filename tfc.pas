@@ -1391,6 +1391,51 @@ begin
   WriteLn('-----------------------------');
 end;
 
+procedure OpWords; (* WORDS ( -- ) *)
+var
+  i, WordCount, ListCount: Integer;
+  curr: PWord;
+  wl: PWordList;
+begin
+  WordCount := 0;
+  ListCount := 0;
+
+  WriteLn('=== SEARCH ORDER DICTIONARY DUMP ===');
+
+  for i := 1 to SearchOrderCount do
+  begin
+    wl := SearchOrder[i];
+    if wl <> nil then
+    begin
+      Inc(ListCount);
+      WriteLn;
+      WriteLn('[Wordlist: ', wl^.Name, ']');
+
+      curr := wl^.Head;
+      if curr = nil then
+        WriteLn('  <empty>')
+      else
+      begin
+        Write('  ');
+        while curr <> nil do
+        begin
+          Inc(WordCount);
+          if curr^.IsImmediate then
+            Write(curr^.Name, '[imm] ')
+          else
+            Write(curr^.Name, ' ');
+          curr := curr^.Prev;
+        end;
+        WriteLn;
+      end;
+    end;
+  end;
+
+  WriteLn;
+  WriteLn('Total: ', WordCount, ' words across ', ListCount, ' wordlists.');
+  WriteLn('====================================');
+end;
+
 (* --- Comments --- *)
 
 procedure OpLineComment; (* \ ... end of line *)
@@ -1517,6 +1562,8 @@ begin
   (* Debugging & Inspection *)
   AddWord('.TYPES', @OpInspectStack);
   AddWord('INSPECT-STACK', @OpInspectStack);
+  AddWord('WORDS', @OpWords);
+  AddWord('VLIST', @OpWords);
 end;
 
 (* --- Token Processing & Parser --- *)
