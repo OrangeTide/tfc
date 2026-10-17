@@ -1450,6 +1450,77 @@ begin
   WriteLn('====================================');
 end;
 
+procedure OpDump; (* DUMP ( addr count -- ) *)
+var
+  vCount, vAddr: TForthValue;
+  StartAddr, Count, i, j, LineBytes: Integer;
+  b: Byte;
+  AsciiStr: String;
+begin
+  vCount := PopD;
+  vAddr := PopD;
+
+  if vCount.VType <> ftInteger then
+  begin
+    FreeValue(vCount); FreeValue(vAddr);
+    raise Exception.Create('DUMP requires integer byte count');
+  end;
+
+  if vAddr.VType = ftDataAddr then
+    StartAddr := vAddr.DataAddr
+  else if vAddr.VType = ftInteger then
+    StartAddr := vAddr.IntVal
+  else
+  begin
+    FreeValue(vCount); FreeValue(vAddr);
+    raise Exception.Create('DUMP requires DataAddr or integer offset');
+  end;
+
+  Count := vCount.IntVal;
+  FreeValue(vCount);
+  FreeValue(vAddr);
+
+  if (StartAddr < 0) or (StartAddr >= HEAP_SIZE) then
+    raise Exception.Create('Heap address out of bounds');
+
+  if StartAddr + Count > HEAP_SIZE then
+    Count := HEAP_SIZE - StartAddr;
+
+  WriteLn('=== HEAP DUMP ($', IntToHex(StartAddr, 4), ' - ', Count, ' bytes) ===');
+
+  i := 0;
+  while i < Count do
+  begin
+    Write('$', IntToHex(StartAddr + i, 4), ': ');
+
+    LineBytes := 16;
+    if (i + LineBytes) > Count then
+      LineBytes := Count - i;
+
+    AsciiStr := '';
+    for j := 0 to 15 do
+    begin
+      if j < LineBytes then
+      begin
+        b := Heap[StartAddr + i + j];
+        Write(IntToHex(b, 2), ' ');
+        if (b >= 32) and (b <= 126) then
+          AsciiStr := AsciiStr + Char(b)
+        else
+          AsciiStr := AsciiStr + '.';
+      end
+      else
+        Write('   ');
+      if j = 7 then Write(' ');
+    end;
+
+    WriteLn('| ', AsciiStr);
+    Inc(i, 16);
+  end;
+
+  WriteLn('=========================================');
+end;
+
 (* --- Comments --- *)
 
 procedure OpLineComment; (* \ ... end of line *)
@@ -1578,6 +1649,8 @@ begin
   AddWord('INSPECT-STACK', @OpInspectStack);
   AddWord('WORDS', @OpWords);
   AddWord('VLIST', @OpWords);
+  AddWord('DUMP', @OpDump);
+  AddWord('.HEAP', @OpDump);
 end;
 
 (* --- Token Processing & Parser --- *)
