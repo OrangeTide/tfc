@@ -43,6 +43,12 @@ if ! echo "$OUT" | grep -q 'TORTURE-COMPLETE'; then
   STATUS=1
 fi
 
+# Target string output must reach stdout through the metacompiler VM.
+if ! echo "$OUT" | grep -q 'MC-STR-OK'; then
+  echo "CHECK FAILED: target string output missing" >&2
+  STATUS=1
+fi
+
 # The last .S must report an empty stack: "<0> ".
 if ! echo "$OUT" | grep -q '<0>'; then
   echo "CHECK FAILED: data stack was not empty at end" >&2

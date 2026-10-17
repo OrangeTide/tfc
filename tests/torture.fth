@@ -223,6 +223,13 @@ T: USESEVEN SEVEN SEVEN + T;
 \ Recursion: a target word may call itself (its header exists before its body).
 T: FACT DUP 1 > TIF DUP 1 - FACT * TTHEN T;
 "mc-recurse" . 5 1 T' FACT RUN-TARGET 120 ?=
+
+\ Target strings print; EMIT prints one char. The runner checks MC-STR-OK
+\ appears in the output; the EMIT test also asserts its stack effect.
+T: MCGREET "MC-STR-OK" CR T;
+T: MCEMIT 65 EMIT 99 T;
+"mc-string" . 0 T' MCGREET RUN-TARGET 1 1 ?=
+"mc-emit" . 0 T' MCEMIT RUN-TARGET 99 ?=
 "mc-comma" . THERE >INT 42 T, THERE >INT SWAP - 4 ?=
 TWORDS
 0 64 .THEAP

@@ -99,6 +99,8 @@ const
   TOP_XOR     = 35;
   TOP_DOT     = 40;  (* print top of target stack *)
   TOP_CR      = 41;
+  TOP_EMIT    = 42;  (* ( n -- ) print one character *)
+  TOP_PRINTSTR = 43; (* +len +bytes: print an inline string literal *)
   TOP_DO      = 50;  (* ( limit index -- ) start counted loop *)
   TOP_LOOP    = 51;  (* +addr: step index, branch back while index < limit *)
   TOP_I       = 52;  (* push current loop index *)
@@ -156,7 +158,7 @@ const
 
   (* The one place target opcodes are named.  Drives both the target
      dictionary (IsWord entries become primitives) and the disassembler. *)
-  TARGET_PRIMS: array[0..34] of TPrimDef = (
+  TARGET_PRIMS: array[0..36] of TPrimDef = (
     (Mnem: 'EXIT';    Opcode: TOP_EXIT;    IsWord: False),
     (Mnem: 'CALL';    Opcode: TOP_CALL;    IsWord: False),
     (Mnem: 'LIT';     Opcode: TOP_LIT;     IsWord: False),
@@ -186,6 +188,8 @@ const
     (Mnem: 'XOR';     Opcode: TOP_XOR;     IsWord: True),
     (Mnem: '.';       Opcode: TOP_DOT;     IsWord: True),
     (Mnem: 'CR';      Opcode: TOP_CR;      IsWord: True),
+    (Mnem: 'EMIT';    Opcode: TOP_EMIT;    IsWord: True),
+    (Mnem: '."';      Opcode: TOP_PRINTSTR; IsWord: False),
     (Mnem: '@';       Opcode: TOP_FETCH;   IsWord: True),
     (Mnem: '!';       Opcode: TOP_STORE;   IsWord: True),
     (Mnem: 'DO';      Opcode: TOP_DO;      IsWord: False),
@@ -2556,6 +2560,28 @@ begin
   Result := PInteger(@TargetHeap[Addr])^;
 end;
 
+(* Emit a print-string instruction: opcode, length cell, the bytes, padded to
+   the next cell boundary so execution resumes cell-aligned. *)
+procedure EmitTargetString(const s: ShortString);
+var
+  i: Integer;
+begin
+  EmitTargetCell(TOP_PRINTSTR);
+  EmitTargetCell(Length(s));
+  for i := 1 to Length(s) do
+  begin
+    if TargetHeapPtr >= TARGET_SIZE then raise Exception.Create('Target image full');
+    TargetHeap[TargetHeapPtr] := Byte(s[i]);
+    Inc(TargetHeapPtr);
+  end;
+  while (TargetHeapPtr mod SizeOf(Integer)) <> 0 do
+  begin
+    if TargetHeapPtr >= TARGET_SIZE then raise Exception.Create('Target image full');
+    TargetHeap[TargetHeapPtr] := 0;
+    Inc(TargetHeapPtr);
+  end;
+end;
+
 function FindTargetWord(const Name: ShortString): PTargetWord;
 var
   curr: PTargetWord;
@@ -2611,6 +2637,13 @@ var
   U, nm: ShortString;
   n, p: Integer;
 begin
+  (* A "..." literal compiles a print-string (case preserved). *)
+  if (Length(Token) >= 2) and (Token[1] = '"') and (Token[Length(Token)] = '"') then
+  begin
+    EmitTargetString(Copy(Token, 2, Length(Token) - 2));
+    Exit;
+  end;
+
   U := UpperCase(Token);
 
   (* Target definition terminator *)
@@ -2973,8 +3006,15 @@ begin
             raise Exception.Create('Target ! address out of range');
           PatchTargetCell(a, b);
         end;
-      TOP_DOT: Write(DPop, ' ');
-      TOP_CR:  WriteLn;
+      TOP_DOT:  Write(DPop, ' ');
+      TOP_CR:   WriteLn;
+      TOP_EMIT: Write(Char(DPop));
+      TOP_PRINTSTR:
+        begin
+          a := ReadTargetCell(IP); Inc(IP, SizeOf(Integer));  (* length *)
+          for b := 0 to a - 1 do Write(Char(TargetHeap[IP + b]));
+          Inc(IP, ((a + 3) div SizeOf(Integer)) * SizeOf(Integer));
+        end;
       TOP_DO:
         begin
           if LSPt >= TARGET_LOOPS then raise Exception.Create('Target loop stack overflow');
@@ -3225,7 +3265,7 @@ procedure OpTargetSee; (* TSEE <name> ( -- )  disassemble a target word *)
 var
   nm: ShortString;
   w: PTargetWord;
-  ip, op, operand: Integer;
+  ip, op, operand, k: Integer;
 begin
   nm := NextRawToken;
   if nm = '' then raise Exception.Create('TSEE requires a target word name');
@@ -3258,6 +3298,15 @@ begin
         begin
           Write(' -> $', IntToHex(ReadTargetCell(ip), 4));
           Inc(ip, SizeOf(Integer));
+        end;
+      TOP_PRINTSTR:
+        begin
+          operand := ReadTargetCell(ip);
+          Inc(ip, SizeOf(Integer));
+          Write(' "');
+          for k := 0 to operand - 1 do Write(Char(TargetHeap[ip + k]));
+          Write('"');
+          Inc(ip, ((operand + 3) div SizeOf(Integer)) * SizeOf(Integer));
         end;
     end;
     WriteLn;
