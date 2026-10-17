@@ -51,6 +51,9 @@ const
   MAX_ORDER = 16;
   MAX_EDITOR_LINES = 256;
   CATCH_MARKER = $43415443; (* Magic Marker 'CATC' *)
+  (* The free-list allocator (ALLOC/FREE) owns the upper half of the heap.
+     The bump allocator (HERE/ALLOT/VARIABLE/BUFFER:) owns the lower half. *)
+  GC_BASE = HEAP_SIZE div 2;
 
 type
   (* Line buffer used by the built-in text editor. *)
@@ -69,6 +72,16 @@ type
     ElemType: TForthType;  (* element type stored *)
     Prev: PHeapSymbol;     (* linked list chain *)
   end;
+
+  (* Block header for the free-list allocator. *)
+  PBlockHeader = ^TBlockHeader;
+  TBlockHeader = record
+    Size: Integer;     (* payload size in bytes, excluding header *)
+    IsFree: Integer;   (* 1 = free, 0 = allocated *)
+  end;
+
+const
+  HEADER_SIZE = SizeOf(TBlockHeader);
 
 var
   (* Dual Stacks *)
@@ -862,6 +875,7 @@ var
 begin
   v := PopD;
   if v.VType <> ftInteger then raise Exception.Create('ALLOT requires integer size');
+  if HeapPtr + v.IntVal > GC_BASE then raise Exception.Create('ALLOT exceeds bump heap region');
   Inc(HeapPtr, v.IntVal);
 end;
 
@@ -1885,7 +1899,7 @@ end;
 (* Runtime for a VARIABLE/BUFFER: word: push the address of its storage. *)
 procedure OpVarRuntime;
 begin
-  PushD(MakeDataAddr(Integer(PtrInt(W^.Param))));
+  PushD(MakeDataAddr(Integer(PtrUInt(W^.Param))));
 end;
 
 procedure OpVariable; (* VARIABLE <name> ( -- ) *)
@@ -1899,13 +1913,13 @@ begin
   if Name = '' then raise Exception.Create('VARIABLE: expected a name');
 
   addr := HeapPtr;
-  if addr + SizeOf(Integer) > HEAP_SIZE then
+  if addr + SizeOf(Integer) > GC_BASE then
     raise Exception.Create('Out of heap for VARIABLE');
   Inc(HeapPtr, SizeOf(Integer));
   PInteger(@Heap[addr])^ := 0;
 
   w := AddWord(Name, @OpVarRuntime);
-  w^.Param := Pointer(PtrInt(addr));
+  w^.Param := Pointer(PtrUInt(addr));
   RegisterHeapSymbol(Name, addr, SizeOf(Integer), ftInteger);
 end;
 
@@ -1931,12 +1945,12 @@ begin
   if Name = '' then raise Exception.Create('BUFFER: expected a name');
 
   addr := HeapPtr;
-  if addr + sz > HEAP_SIZE then
+  if addr + sz > GC_BASE then
     raise Exception.Create('Out of heap for BUFFER:');
   Inc(HeapPtr, sz);
 
   w := AddWord(Name, @OpVarRuntime);
-  w^.Param := Pointer(PtrInt(addr));
+  w^.Param := Pointer(PtrUInt(addr));
   RegisterHeapSymbol(Name, addr, sz, ftInteger);
 end;
 
@@ -1956,6 +1970,139 @@ begin
       sym := sym^.Prev;
     end;
   WriteLn('============================');
+end;
+
+(* --- Free-List Heap Allocator --- *)
+
+(* Format the free-list region as one large free block. *)
+procedure InitHeap;
+var
+  FirstBlock: PBlockHeader;
+begin
+  FirstBlock := PBlockHeader(@Heap[GC_BASE]);
+  FirstBlock^.Size := HEAP_SIZE - GC_BASE - HEADER_SIZE;
+  FirstBlock^.IsFree := 1;
+end;
+
+(* Merge contiguous free blocks across the free-list region. *)
+procedure CoalesceHeap;
+var
+  Offset: Integer;
+  Curr, Next: PBlockHeader;
+begin
+  Offset := GC_BASE;
+  while Offset < HEAP_SIZE do
+  begin
+    Curr := PBlockHeader(@Heap[Offset]);
+    if Offset + HEADER_SIZE + Curr^.Size < HEAP_SIZE then
+    begin
+      Next := PBlockHeader(@Heap[Offset + HEADER_SIZE + Curr^.Size]);
+      if (Curr^.IsFree = 1) and (Next^.IsFree = 1) then
+      begin
+        Curr^.Size := Curr^.Size + HEADER_SIZE + Next^.Size;
+        Continue; (* retry coalescing from the current block *)
+      end;
+    end;
+    Offset := Offset + HEADER_SIZE + Curr^.Size;
+  end;
+end;
+
+procedure OpAlloc; (* ALLOC ( bytes -- addr )  first-fit *)
+var
+  vSize: TForthValue;
+  RequestedSize, Offset, FoundAddr: Integer;
+  Curr, NewBlock: PBlockHeader;
+begin
+  vSize := PopD;
+  if vSize.VType <> ftInteger then
+  begin
+    FreeValue(vSize);
+    raise Exception.Create('ALLOC requires integer size');
+  end;
+
+  RequestedSize := vSize.IntVal;
+  FreeValue(vSize);
+  if RequestedSize <= 0 then
+    raise Exception.Create('Allocation size must be positive');
+
+  (* Align to 4 bytes. *)
+  if (RequestedSize mod 4) <> 0 then
+    RequestedSize := RequestedSize + (4 - (RequestedSize mod 4));
+
+  Offset := GC_BASE;
+  FoundAddr := -1;
+  while Offset < HEAP_SIZE do
+  begin
+    Curr := PBlockHeader(@Heap[Offset]);
+    if (Curr^.IsFree = 1) and (Curr^.Size >= RequestedSize) then
+    begin
+      (* Split if there is room for another header plus payload. *)
+      if Curr^.Size >= RequestedSize + HEADER_SIZE + 8 then
+      begin
+        NewBlock := PBlockHeader(@Heap[Offset + HEADER_SIZE + RequestedSize]);
+        NewBlock^.Size := Curr^.Size - RequestedSize - HEADER_SIZE;
+        NewBlock^.IsFree := 1;
+        Curr^.Size := RequestedSize;
+      end;
+      Curr^.IsFree := 0;
+      FoundAddr := Offset + HEADER_SIZE;
+      Break;
+    end;
+    Offset := Offset + HEADER_SIZE + Curr^.Size;
+  end;
+
+  if FoundAddr = -1 then
+    raise Exception.Create('Out of Heap Memory (Allocation Failed)');
+
+  PushD(MakeDataAddr(FoundAddr));
+end;
+
+procedure OpFree; (* FREE ( addr -- ) *)
+var
+  vAddr: TForthValue;
+  PayloadAddr, HeaderAddr: Integer;
+  Header: PBlockHeader;
+begin
+  vAddr := PopD;
+  if vAddr.VType <> ftDataAddr then
+  begin
+    FreeValue(vAddr);
+    raise Exception.Create('FREE requires DataAddr');
+  end;
+
+  PayloadAddr := vAddr.DataAddr;
+  HeaderAddr := PayloadAddr - HEADER_SIZE;
+
+  if (HeaderAddr < GC_BASE) or (HeaderAddr >= HEAP_SIZE) then
+    raise Exception.Create('Invalid heap pointer passed to FREE');
+
+  Header := PBlockHeader(@Heap[HeaderAddr]);
+  if Header^.IsFree = 1 then
+    raise Exception.Create('Double free detected');
+
+  Header^.IsFree := 1;
+  CoalesceHeap;
+end;
+
+procedure OpHeapMap; (* .HEAPMAP ( -- ) *)
+var
+  Offset, BlockIdx: Integer;
+  Curr: PBlockHeader;
+  StatusStr: ShortString;
+begin
+  WriteLn('=== HEAP FREE-LIST BLOCK MAP ===');
+  Offset := GC_BASE;
+  BlockIdx := 1;
+  while Offset < HEAP_SIZE do
+  begin
+    Curr := PBlockHeader(@Heap[Offset]);
+    if Curr^.IsFree = 1 then StatusStr := 'FREE     ' else StatusStr := 'ALLOCATED';
+    WriteLn('Block #', BlockIdx:3, ' | Addr: $', IntToHex(Offset, 4),
+            ' | Payload: ', Curr^.Size:5, ' bytes | Status: ', StatusStr);
+    Offset := Offset + HEADER_SIZE + Curr^.Size;
+    Inc(BlockIdx);
+  end;
+  WriteLn('================================');
 end;
 
 (* --- Dictionary Initialization --- *)
@@ -2090,6 +2237,11 @@ begin
   AddWord('BUFFER:', @OpBuffer);
   AddWord('.VARS', @OpVars);
   AddWord('VARS', @OpVars);
+
+  (* Free-List Heap Allocator *)
+  AddWord('ALLOC', @OpAlloc);
+  AddWord('FREE', @OpFree);
+  AddWord('.HEAPMAP', @OpHeapMap);
 end;
 
 (* --- Token Processing & Parser --- *)
@@ -2253,6 +2405,7 @@ var
   i: Integer;
 begin
   InitDictionary;
+  InitHeap;
   WriteLn('Complete Typed Dual-Stack Direct-Threaded Forth Engine Ready.');
   WriteLn('Enter Forth commands (e.g. 10 2.5 + . or : SQUARE DUP * ; 5 SQUARE .)');
   WriteLn('Enter ''BYE'' to quit.');

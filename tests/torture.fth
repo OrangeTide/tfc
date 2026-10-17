@@ -117,6 +117,10 @@ VARIABLE COUNTER
 "buffer" . SCRATCH @ 99 ?=
 .VARS
 
+\ --- Free-list heap allocator ---
+"alloc" . 16 ALLOC DUP 1234 SWAP ! DUP @ 1234 ?= FREE
+.HEAPMAP
+
 \ --- Stack inspector (non-destructive) ---
 "inspect" . 1 2 3 .TYPES + + 6 ?=
 \ WORDS alone lists everything; WORDS <prefix> consumes the next token as a filter.
