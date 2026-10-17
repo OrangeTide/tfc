@@ -110,7 +110,10 @@ ONLY FORTH
 
 \ --- Stack inspector (non-destructive) ---
 "inspect" . 1 2 3 .TYPES + + 6 ?=
-"words" . WORDS 1 1 ?=
+\ WORDS alone lists everything; WORDS <prefix> consumes the next token as a filter.
+WORDS
+WORDS DUP
+"words" . 100 100 ?=
 
 "TORTURE-COMPLETE" .
 .S

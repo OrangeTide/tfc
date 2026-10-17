@@ -1391,16 +1391,25 @@ begin
   WriteLn('-----------------------------');
 end;
 
-procedure OpWords; (* WORDS ( -- ) *)
+procedure OpWords; (* WORDS ( "prefix" -- )  prefix is optional *)
 var
   i, WordCount, ListCount: Integer;
   curr: PWord;
   wl: PWordList;
+  FilterPrefix: ShortString;
+  MatchesFilter: Boolean;
 begin
   WordCount := 0;
   ListCount := 0;
 
+  (* An optional prefix token following WORDS restricts the listing. *)
+  FilterPrefix := UpperCase(NextRawToken);
+
   WriteLn('=== SEARCH ORDER DICTIONARY DUMP ===');
+  if FilterPrefix <> '' then
+    WriteLn('Filter: Words starting with "', FilterPrefix, '"')
+  else
+    WriteLn('Filter: None (All words)');
 
   for i := 1 to SearchOrderCount do
   begin
@@ -1419,11 +1428,16 @@ begin
         Write('  ');
         while curr <> nil do
         begin
-          Inc(WordCount);
-          if curr^.IsImmediate then
-            Write(curr^.Name, '[imm] ')
-          else
-            Write(curr^.Name, ' ');
+          MatchesFilter := (FilterPrefix = '') or
+                           (Copy(curr^.Name, 1, Length(FilterPrefix)) = FilterPrefix);
+          if MatchesFilter then
+          begin
+            Inc(WordCount);
+            if curr^.IsImmediate then
+              Write(curr^.Name, '[imm] ')
+            else
+              Write(curr^.Name, ' ');
+          end;
           curr := curr^.Prev;
         end;
         WriteLn;
@@ -1432,7 +1446,7 @@ begin
   end;
 
   WriteLn;
-  WriteLn('Total: ', WordCount, ' words across ', ListCount, ' wordlists.');
+  WriteLn('Total: ', WordCount, ' matching words across ', ListCount, ' wordlists.');
   WriteLn('====================================');
 end;
 
