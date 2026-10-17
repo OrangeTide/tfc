@@ -108,6 +108,9 @@ ONLY FORTH
 : STRSTRESS 0 100 0 DO "x" DROP 1 + LOOP ;
 "str-stress" . STRSTRESS 100 ?=
 
+\ --- Stack inspector (non-destructive) ---
+"inspect" . 1 2 3 .TYPES + + 6 ?=
+
 "TORTURE-COMPLETE" .
 .S
 BYE

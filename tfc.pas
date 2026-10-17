@@ -1343,6 +1343,54 @@ begin
   EmitTargetCell(v.IntVal);     (* branch back to the loop top *)
 end;
 
+(* --- Debugging & Inspection --- *)
+
+procedure OpInspectStack; (* .TYPES ( -- ) *)
+var
+  i: Integer;
+  TypeName: ShortString;
+begin
+  WriteLn('--- DATA STACK INSPECTION ---');
+  WriteLn('Depth (DSP): ', DSP);
+
+  if DSP = 0 then
+  begin
+    WriteLn('<empty>');
+    Exit;
+  end;
+
+  for i := DSP downto 1 do
+  begin
+    case DStack[i].VType of
+      ftInteger:  TypeName := 'ftInteger ';
+      ftDouble:   TypeName := 'ftDouble  ';
+      ftReal:     TypeName := 'ftReal    ';
+      ftString:   TypeName := 'ftString  ';
+      ftCodeAddr: TypeName := 'ftCodeAddr';
+      ftDataAddr: TypeName := 'ftDataAddr';
+    else
+      TypeName := 'ftUnknown ';
+    end;
+
+    Write('Slot [', i:2, '] @ $', IntToHex(PtruInt(@DStack[i]), 8),
+          ' | Type: ', TypeName, ' | Value: ');
+
+    case DStack[i].VType of
+      ftInteger:  WriteLn(DStack[i].IntVal);
+      ftDouble:   WriteLn(DStack[i].DIntVal);
+      ftReal:     WriteLn(DStack[i].RealVal:0:4);
+      ftString:
+        if DStack[i].StrPtr <> nil then
+          WriteLn('"', DStack[i].StrPtr^, '" (Ptr: $', IntToHex(PtruInt(DStack[i].StrPtr), 8), ')')
+        else
+          WriteLn('<nil>');
+      ftCodeAddr: WriteLn('CodePtr: $', IntToHex(PtruInt(DStack[i].CodeAddr), 8));
+      ftDataAddr: WriteLn('HeapOffset: $', IntToHex(DStack[i].DataAddr, 4));
+    end;
+  end;
+  WriteLn('-----------------------------');
+end;
+
 (* --- Comments --- *)
 
 procedure OpLineComment; (* \ ... end of line *)
@@ -1465,6 +1513,10 @@ begin
   (* Comments *)
   AddWord('\', @OpLineComment, True);
   AddWord('(', @OpParenComment, True);
+
+  (* Debugging & Inspection *)
+  AddWord('.TYPES', @OpInspectStack);
+  AddWord('INSPECT-STACK', @OpInspectStack);
 end;
 
 (* --- Token Processing & Parser --- *)
