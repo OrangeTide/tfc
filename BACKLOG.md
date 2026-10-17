@@ -51,12 +51,21 @@ tinylang-shaped part of tfc (small opcode VM, cross-compile, image, TSEE).
 
 ### Longer term
 
-- **Homoiconic quotations + macros** (`{ ... }` with `$` holes; emit vs splice
-  tiers, sections 3.3-3.4). Control constructs become library macros instead of
-  kernel code. For us: target code as a first-class cell array that user macros
-  transform, so new target control flow needs no Pascal change. The natural
-  long-term direction for the metacompiler, but a real redesign of how the
-  target compiler takes input.
+- **Quotations.** **Done (host level).** `[: ... ;]` compiles an anonymous
+  colon word and leaves its xt, usable with EXECUTE/CATCH and so with
+  higher-order words. It works in a definition (compiles a push of the xt) and
+  at the top level (pushes the xt now), nests, and may contain control flow
+  (the lifted body relocates its own branch targets). A quotation may read a
+  local while the defining word's frame is live. Limitation: `I`/`J` do not
+  reach an enclosing loop from inside a quotation, because EXECUTE adds a return
+  frame and loop indices live on the return stack (same caveat as standard
+  Forth quotations).
+- **Homoiconic macros** (`{ ... }` with `$` holes; emit vs splice tiers,
+  tinylang sections 3.3-3.4). The deeper half of the quotations idea: target
+  code as a first-class cell array that user macros transform, so new target
+  control flow needs no Pascal change. Still a real redesign of how the target
+  compiler takes input; not started. Note the host now uses `{ }` for locals
+  and `[: ;]` for quotations, so a macro syntax would need its own delimiters.
 - **Locals (named arguments).** **Done.** `: W { a b } a b + ;` declares
   locals bound right to left from the data stack, referenced by name, and they
   shadow dictionary words. Implemented with host primitives (ENTER-LOCALS,
