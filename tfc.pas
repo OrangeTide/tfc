@@ -114,6 +114,14 @@ type
   (* In-memory image of one 64x16 Forth screen block. *)
   TBlockData = array[0..BLOCK_SIZE - 1] of Char;
 
+  (* One entry of the target opcode table: mnemonic, opcode, and whether it is
+     also exposed as a target dictionary word. *)
+  TPrimDef = record
+    Mnem: ShortString;
+    Opcode: Integer;
+    IsWord: Boolean;
+  end;
+
   (* A word in the target (cross-compiled) dictionary. *)
   PTargetWord = ^TTargetWord;
   TTargetWord = record
@@ -133,6 +141,33 @@ type
 
 const
   HEADER_SIZE = SizeOf(TBlockHeader);
+
+  (* The one place target opcodes are named.  Drives both the target
+     dictionary (IsWord entries become primitives) and the disassembler. *)
+  TARGET_PRIMS: array[0..21] of TPrimDef = (
+    (Mnem: 'EXIT';    Opcode: TOP_EXIT;    IsWord: False),
+    (Mnem: 'CALL';    Opcode: TOP_CALL;    IsWord: False),
+    (Mnem: 'LIT';     Opcode: TOP_LIT;     IsWord: False),
+    (Mnem: 'ZBRANCH'; Opcode: TOP_ZBRANCH; IsWord: False),
+    (Mnem: 'BRANCH';  Opcode: TOP_BRANCH;  IsWord: False),
+    (Mnem: 'DUP';     Opcode: TOP_DUP;     IsWord: True),
+    (Mnem: 'DROP';    Opcode: TOP_DROP;    IsWord: True),
+    (Mnem: 'SWAP';    Opcode: TOP_SWAP;    IsWord: True),
+    (Mnem: 'OVER';    Opcode: TOP_OVER;    IsWord: True),
+    (Mnem: '+';       Opcode: TOP_ADD;     IsWord: True),
+    (Mnem: '-';       Opcode: TOP_SUB;     IsWord: True),
+    (Mnem: '*';       Opcode: TOP_MUL;     IsWord: True),
+    (Mnem: '/';       Opcode: TOP_DIV;     IsWord: True),
+    (Mnem: 'MOD';     Opcode: TOP_MOD;     IsWord: True),
+    (Mnem: '=';       Opcode: TOP_EQ;      IsWord: True),
+    (Mnem: '<';       Opcode: TOP_LT;      IsWord: True),
+    (Mnem: '>';       Opcode: TOP_GT;      IsWord: True),
+    (Mnem: '.';       Opcode: TOP_DOT;     IsWord: True),
+    (Mnem: 'CR';      Opcode: TOP_CR;      IsWord: True),
+    (Mnem: 'DO';      Opcode: TOP_DO;      IsWord: False),
+    (Mnem: 'LOOP';    Opcode: TOP_LOOP;    IsWord: False),
+    (Mnem: 'I';       Opcode: TOP_I;       IsWord: True)
+  );
 
 var
   (* Dual Stacks *)
@@ -2537,22 +2572,12 @@ begin
 end;
 
 procedure InitTargetDict;
+var
+  i: Integer;
 begin
-  AddTargetPrim('DUP', TOP_DUP);
-  AddTargetPrim('DROP', TOP_DROP);
-  AddTargetPrim('SWAP', TOP_SWAP);
-  AddTargetPrim('OVER', TOP_OVER);
-  AddTargetPrim('+', TOP_ADD);
-  AddTargetPrim('-', TOP_SUB);
-  AddTargetPrim('*', TOP_MUL);
-  AddTargetPrim('/', TOP_DIV);
-  AddTargetPrim('MOD', TOP_MOD);
-  AddTargetPrim('=', TOP_EQ);
-  AddTargetPrim('<', TOP_LT);
-  AddTargetPrim('>', TOP_GT);
-  AddTargetPrim('.', TOP_DOT);
-  AddTargetPrim('CR', TOP_CR);
-  AddTargetPrim('I', TOP_I);
+  for i := Low(TARGET_PRIMS) to High(TARGET_PRIMS) do
+    if TARGET_PRIMS[i].IsWord then
+      AddTargetPrim(TARGET_PRIMS[i].Mnem, TARGET_PRIMS[i].Opcode);
 end;
 
 (* Compile one token into the current target definition. *)
