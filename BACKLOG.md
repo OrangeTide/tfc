@@ -65,10 +65,11 @@ tinylang-shaped part of tfc (small opcode VM, cross-compile, image, TSEE).
   down at `;` and reset on error. Note: self-recursion of any word (locals or
   not) is still unsupported, since a word is added to the dictionary only at
   `;`; that is a separate item if wanted.
-- **Records.** Next most useful. A STRUCT / FIELD / END-STRUCT trio of defining
-  words: each FIELD becomes an `( addr -- addr+offset )` accessor and
-  END-STRUCT a size constant for ALLOC. Buildable now as Pascal defining words
-  (like VARIABLE/BUFFER:) without needing CREATE/DOES>.
+- **Records.** **Done.** STRUCT / FIELD / END-STRUCT: each FIELD is an
+  `( addr -- addr+offset )` one-cell accessor and END-STRUCT names a size
+  constant for ALLOC. Implemented as Pascal defining words (like
+  VARIABLE/BUFFER:). Fields are integer cells only; sized/typed fields (string
+  or buffer members) would be a follow-up.
 - **Modules.** Essentially already provided by the existing vocabulary words
   (VOCABULARY / ALSO / ONLY / DEFINITIONS / ORDER). Like item #3, this is
   validation rather than new work unless we want module-scoped imports beyond
