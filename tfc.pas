@@ -1627,6 +1627,51 @@ begin
   WriteLn('Line ', TargetLine, ' deleted.');
 end;
 
+procedure OpEditInsert; (* INSERT-LINE ( line-num text-str -- ) *)
+var
+  vText, vLine: TForthValue;
+  TargetLine, i: Integer;
+  InsertText: ShortString;
+begin
+  vText := PopD;
+  vLine := PopD;
+
+  if vLine.VType <> ftInteger then
+  begin
+    FreeValue(vText); FreeValue(vLine);
+    raise Exception.Create('INSERT-LINE requires integer line number first');
+  end;
+
+  TargetLine := vLine.IntVal;
+  FreeValue(vLine);
+
+  if vText.VType = ftString then
+  begin
+    if vText.StrPtr <> nil then InsertText := vText.StrPtr^ else InsertText := '';
+    FreeValue(vText);
+  end
+  else
+  begin
+    FreeValue(vText);
+    raise Exception.Create('INSERT-LINE requires string content');
+  end;
+
+  if EdBuffer.LineCount >= MAX_EDITOR_LINES then
+    raise Exception.Create('Editor buffer full');
+
+  if (TargetLine < 1) or (TargetLine > EdBuffer.LineCount + 1) then
+    raise Exception.Create('Target line number out of valid range');
+
+  (* Shift existing lines down to make room, then place the new line. *)
+  for i := EdBuffer.LineCount downto TargetLine do
+    EdBuffer.Lines[i + 1] := EdBuffer.Lines[i];
+
+  EdBuffer.Lines[TargetLine] := InsertText;
+  Inc(EdBuffer.LineCount);
+
+  WriteLn('Inserted line at position ', TargetLine, '.');
+end;
+
 procedure OpEditRun; (* RUN ( -- )  compile and execute the buffer *)
 var
   i: Integer;
@@ -1793,6 +1838,7 @@ begin
   AddWord('CLEAR', @OpEditClear);
   AddWord('APPEND', @OpEditAppend);
   AddWord('DELETE-LINE', @OpEditDelete);
+  AddWord('INSERT-LINE', @OpEditInsert);
   AddWord('RUN', @OpEditRun);
 end;
 

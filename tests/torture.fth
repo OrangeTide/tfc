@@ -122,6 +122,10 @@ CLEAR
 "100 +" APPEND
 LIST
 "editor-run" . RUN 130 ?=
+CLEAR
+"1 +" APPEND
+1 "100" INSERT-LINE
+"editor-insert" . RUN 101 ?=
 
 "TORTURE-COMPLETE" .
 .S
