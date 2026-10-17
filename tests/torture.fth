@@ -332,6 +332,19 @@ STRUCT FIELD TA FIELD TB FIELD TC END-STRUCT TRIPLE
 : TRIPLE-SUM TRIPLE ALLOC { r } 10 r TA ! 20 r TB ! 30 r TC ! r TA @ r TB @ r TC @ + + r FREE ;
 "rec-triple" . TRIPLE-SUM 60 ?=
 
+\ --- Objects (dynamic, first slice) ---
+\ Fields are dispatching getter/setter methods; methods dispatch on the
+\ top-of-stack receiver; the same selector resolves per type.
+OBJECT TPOINT FIELD .PX FIELD .PY END-OBJECT
+M: TPOINT .parea DUP .PX SWAP .PY * ;
+"obj-field" . TPOINT NEW 7 OVER .PX! DUP .PX SWAP DROP 7 ?=
+"obj-method" . TPOINT NEW 3 OVER .PX! 4 OVER .PY! DUP .parea SWAP DROP 12 ?=
+OBJECT TBOX FIELD .BW FIELD .BH END-OBJECT
+M: TBOX .parea DUP .BW SWAP .BH * ;
+"obj-dispatch" . TBOX NEW 5 OVER .BW! 6 OVER .BH! DUP .parea SWAP DROP 30 ?=
+OBJECT TPERSON FIELD .PNAME END-OBJECT
+"obj-string" . TPERSON NEW "Ada" OVER .PNAME! DUP .PNAME SWAP DROP "Ada" ?=
+
 \ --- Metacompiler stack-effect checking ---
 \ A ( in -- out ) comment turns on compile-time depth checking; the body must
 \ match the declared effect and every branch/loop must stay balanced.

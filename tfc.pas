@@ -10,7 +10,7 @@ uses
   SysUtils, Math;
 
 type
-  TForthType = (ftInteger, ftDouble, ftReal, ftString, ftCodeAddr, ftDataAddr);
+  TForthType = (ftInteger, ftDouble, ftReal, ftString, ftCodeAddr, ftDataAddr, ftObject);
   TNumOp = (noAdd, noSub, noMul, noDiv, noMod);
   PShortString = ^ShortString;
 
@@ -23,6 +23,7 @@ type
       ftString:   (StrPtr: PShortString);
       ftCodeAddr: (CodeAddr: Pointer);
       ftDataAddr: (DataAddr: Integer);
+      ftObject:   (ObjType: Integer; ObjIndex: Integer);  (* handle: type id + base slot *)
   end;
   PForthValue = ^TForthValue;
 
@@ -71,6 +72,7 @@ const
   TARGET_MAGIC = $54434654;  (* 'TFCT' image signature *)
   TARGET_VERSION = 1;
   TC_MAX = 64;  (* max nesting of target control structures when effect-checking *)
+  OBJ_STORE_SIZE = 65536;  (* value cells in the object store *)
 
   TOP_EXIT    = 0;   (* return from word *)
   TOP_CALL    = 1;   (* +addr: call target colon word *)
@@ -158,6 +160,26 @@ type
   TBlockHeader = record
     Size: Integer;     (* payload size in bytes, excluding header *)
     IsFree: Integer;   (* 1 = free, 0 = allocated *)
+  end;
+
+  (* Object system (v1 dynamic): type descriptors, a selector registry that maps
+     a method name to a per-type implementation, and a value-cell object store.
+     This is the runtime substrate the v2 spec builds its static checker over. *)
+  TObjTypeDesc = record
+    TName: ShortString;
+    Parent: Integer;      (* type id of the single parent, or -1 *)
+    SlotCount: Integer;   (* value cells per instance *)
+    Sealed: Boolean;
+  end;
+
+  TMethodEntry = record
+    TypeId: Integer;
+    Impl: PWord;          (* field accessor primitive, or a colon method body *)
+  end;
+
+  TSelector = record
+    SName: ShortString;          (* the dispatching word's name, e.g. .AREA *)
+    Entries: array of TMethodEntry;
   end;
 
 const
@@ -249,6 +271,16 @@ var
 
   (* Running size of the record currently being described by STRUCT/FIELD. *)
   StructOffset: Integer = 0;
+
+  (* Object system state. *)
+  ObjStore: array[0..OBJ_STORE_SIZE - 1] of TForthValue;  (* value-cell heap *)
+  ObjStorePtr: Integer = 0;
+  ObjTypes: array of TObjTypeDesc;    (* type id = index *)
+  Selectors: array of TSelector;      (* method-name registry *)
+  CurObjType: Integer = -1;           (* type being defined by OBJECT..END-OBJECT *)
+  CompilingMethod: Boolean = False;   (* a `;` closes a method, not a word *)
+  CompMethodType: Integer = -1;
+  CompMethodSel: ShortString = '';
 
   (* Current screen block editor state *)
   CurrentBlockData: TBlockData;
@@ -387,6 +419,13 @@ function MakeDataAddr(addr: Integer): TForthValue;
 begin
   Result.VType := ftDataAddr;
   Result.DataAddr := addr;
+end;
+
+function MakeObject(typeId, index: Integer): TForthValue;
+begin
+  Result.VType := ftObject;
+  Result.ObjType := typeId;
+  Result.ObjIndex := index;
 end;
 
 (* --- Stack Operations --- *)
@@ -674,6 +713,7 @@ begin
     ftString:   if v.StrPtr <> nil then Result := v.StrPtr^ else Result := '';
     ftDataAddr: Result := '$' + IntToHex(v.DataAddr, 4);
     ftCodeAddr: Result := '$' + IntToHex(PtruInt(v.CodeAddr), 8);
+    ftObject:   Result := '<obj ' + IntToStr(v.ObjType) + ':' + IntToStr(v.ObjIndex) + '>';
   else
     Result := '';
   end;
@@ -1157,6 +1197,10 @@ end;
 (* --- File I/O & Script Parsing --- *)
 
 procedure ProcessLine(Line: String); forward;
+procedure RegisterMethod(TypeId: Integer; const Sel: ShortString; Impl: PWord); forward;
+procedure OpFieldGet; forward;
+procedure OpFieldSet; forward;
+procedure OpDispatch; forward;
 
 procedure OpInclude;
 var
@@ -1607,6 +1651,7 @@ begin
   CompLocalCount := 0;
   UsesLocals := False;
   pCurrentDef := nil;
+  CompilingMethod := False;
 end;
 
 procedure OpSemicolon;
@@ -1637,7 +1682,21 @@ begin
       PWord(PByte(CodeArray) + idx * SizeOf(PWord));
   end;
 
-  if pCurrentDef <> nil then
+  if CompilingMethod then
+  begin
+    (* A method body: wrap it as an unlinked colon word and register it in the
+       selector table for its type, rather than adding it to the dictionary. *)
+    New(NewW);
+    NewW^.Name := CompMethodSel;
+    NewW^.Code := @OpDoCol;
+    NewW^.Param := CodeArray;
+    NewW^.IsImmediate := False;
+    NewW^.IsTargetMacro := False;
+    NewW^.Prev := nil;
+    RegisterMethod(CompMethodType, CompMethodSel, NewW);
+    CompilingMethod := False;
+  end
+  else if pCurrentDef <> nil then
   begin
     (* RECURSE already created and referenced this word; finish and link it. *)
     pCurrentDef^.Name := UpperCase(CompilingWordName);
@@ -2544,16 +2603,48 @@ begin
   StructOffset := 0;
 end;
 
-(* FIELD <name> ( -- ) define a one-cell field accessor at the current offset,
-   then advance the offset by one cell. *)
+(* FIELD <name> ( -- ) declare a field in the aggregate currently being
+   defined.  Inside OBJECT..END-OBJECT it adds an object slot and generates a
+   dispatching getter .name and setter .name!.  Otherwise it is the byte-offset
+   record accessor used by STRUCT..END-STRUCT. *)
 procedure OpField;
 var
-  Name: ShortString;
-  w: PWord;
+  Name, UName: ShortString;
+  w, getter, setter: PWord;
+  slot: Integer;
 begin
   if State = 1 then raise Exception.Create('FIELD cannot be used in compile mode');
   Name := NextRawToken;
   if Name = '' then raise Exception.Create('FIELD: expected a name');
+
+  if CurObjType >= 0 then
+  begin
+    (* Object field: slot in the value-cell store, exposed as getter/setter
+       methods that dispatch on the receiver type. *)
+    UName := UpperCase(Name);
+    slot := ObjTypes[CurObjType].SlotCount;
+    Inc(ObjTypes[CurObjType].SlotCount);
+
+    New(getter);
+    getter^.Name := UName;
+    getter^.Code := @OpFieldGet;
+    getter^.Param := Pointer(PtrUInt(slot));
+    getter^.IsImmediate := False;
+    getter^.IsTargetMacro := False;
+    getter^.Prev := nil;
+    RegisterMethod(CurObjType, UName, getter);
+
+    New(setter);
+    setter^.Name := UName + '!';
+    setter^.Code := @OpFieldSet;
+    setter^.Param := Pointer(PtrUInt(slot));
+    setter^.IsImmediate := False;
+    setter^.IsTargetMacro := False;
+    setter^.Prev := nil;
+    RegisterMethod(CurObjType, UName + '!', setter);
+    Exit;
+  end;
+
   w := AddWord(Name, @OpFieldRuntime);
   w^.Param := Pointer(PtrUInt(StructOffset));
   Inc(StructOffset, SizeOf(Integer));
@@ -2571,6 +2662,225 @@ begin
   if Name = '' then raise Exception.Create('END-STRUCT: expected a name');
   w := AddWord(Name, @OpStructSizeRuntime);
   w^.Param := Pointer(PtrUInt(StructOffset));
+end;
+
+(* --- Object system (v1 dynamic) --- *)
+
+function FindObjType(const Name: ShortString): Integer;
+var
+  i: Integer;
+  U: ShortString;
+begin
+  U := UpperCase(Name);
+  for i := 0 to High(ObjTypes) do
+    if ObjTypes[i].TName = U then Exit(i);
+  Result := -1;
+end;
+
+function FindSelectorIndex(const Name: ShortString): Integer;
+var
+  i: Integer;
+  U: ShortString;
+begin
+  U := UpperCase(Name);
+  for i := 0 to High(Selectors) do
+    if Selectors[i].SName = U then Exit(i);
+  Result := -1;
+end;
+
+(* Find a selector by name, creating it (and its single dispatching dictionary
+   word) if it does not exist yet.  Returns the selector index. *)
+function EnsureSelector(const Name: ShortString): Integer;
+var
+  idx: Integer;
+  w: PWord;
+begin
+  idx := FindSelectorIndex(Name);
+  if idx >= 0 then Exit(idx);
+  idx := Length(Selectors);
+  SetLength(Selectors, idx + 1);
+  Selectors[idx].SName := UpperCase(Name);
+  SetLength(Selectors[idx].Entries, 0);
+  w := AddWord(Name, @OpDispatch);
+  w^.Param := Pointer(PtrUInt(idx));
+  Result := idx;
+end;
+
+(* Attach Impl as the implementation of Sel for TypeId, replacing any existing
+   entry for that exact type. *)
+procedure RegisterMethod(TypeId: Integer; const Sel: ShortString; Impl: PWord);
+var
+  sidx, i, n: Integer;
+begin
+  sidx := EnsureSelector(Sel);
+  for i := 0 to High(Selectors[sidx].Entries) do
+    if Selectors[sidx].Entries[i].TypeId = TypeId then
+    begin
+      Selectors[sidx].Entries[i].Impl := Impl;
+      Exit;
+    end;
+  n := Length(Selectors[sidx].Entries);
+  SetLength(Selectors[sidx].Entries, n + 1);
+  Selectors[sidx].Entries[n].TypeId := TypeId;
+  Selectors[sidx].Entries[n].Impl := Impl;
+end;
+
+(* Resolve a selector for a type, walking up the parent chain. *)
+function FindMethod(SelIdx, TypeId: Integer): PWord;
+var
+  i, t: Integer;
+begin
+  t := TypeId;
+  while t >= 0 do
+  begin
+    for i := 0 to High(Selectors[SelIdx].Entries) do
+      if Selectors[SelIdx].Entries[i].TypeId = t then
+        Exit(Selectors[SelIdx].Entries[i].Impl);
+    t := ObjTypes[t].Parent;
+  end;
+  Result := nil;
+end;
+
+(* Run a resolved method implementation, the same way EXECUTE runs an xt: a
+   colon body threads through the engine, a primitive is called directly. *)
+procedure RunMethodImpl(Impl: PWord);
+begin
+  if Impl^.Code = @OpDoCol then
+  begin
+    PushR(MakeCodeAddr(IP));
+    IP := PPWord(Impl^.Param);
+  end
+  else
+  begin
+    W := Impl;
+    Impl^.Code();
+  end;
+end;
+
+(* Field getter primitive: ( obj -- value ).  Slot index is in W^.Param. *)
+procedure OpFieldGet;
+var
+  obj: TForthValue;
+begin
+  obj := PopD;
+  if obj.VType <> ftObject then raise Exception.Create('field read: receiver is not an object');
+  PushD(CloneValue(ObjStore[obj.ObjIndex + Integer(PtrUInt(W^.Param))]));
+end;
+
+(* Field setter primitive: ( value obj -- ). *)
+procedure OpFieldSet;
+var
+  obj, val: TForthValue;
+  cell: Integer;
+begin
+  obj := PopD;
+  val := PopD;
+  if obj.VType <> ftObject then
+  begin
+    FreeValue(val);
+    raise Exception.Create('field write: receiver is not an object');
+  end;
+  cell := obj.ObjIndex + Integer(PtrUInt(W^.Param));
+  FreeValue(ObjStore[cell]);
+  ObjStore[cell] := CloneValue(val);
+  FreeValue(val);
+end;
+
+(* Runtime for a type name word: push the type id so NEW can consume it. *)
+procedure OpTypeRuntime;
+begin
+  PushD(MakeInt(Integer(PtrUInt(W^.Param))));
+end;
+
+(* Dispatch a selector on the top-of-stack object. *)
+procedure OpDispatch;
+var
+  sidx, tid: Integer;
+  impl: PWord;
+begin
+  sidx := Integer(PtrUInt(W^.Param));
+  if DSP < 1 then raise Exception.Create('method ' + Selectors[sidx].SName + ': empty stack');
+  if DStack[DSP].VType <> ftObject then
+    raise Exception.Create('method ' + Selectors[sidx].SName + ': receiver is not an object');
+  tid := DStack[DSP].ObjType;
+  impl := FindMethod(sidx, tid);
+  if impl = nil then
+    raise Exception.Create('no method ' + Selectors[sidx].SName + ' for ' + ObjTypes[tid].TName);
+  RunMethodImpl(impl);
+end;
+
+(* OBJECT <name> ( -- ) begin a type; also defines <name> as a word pushing the
+   type id, for NEW. *)
+procedure OpObjectDef;
+var
+  nm: ShortString;
+  w: PWord;
+  tid: Integer;
+begin
+  if State = 1 then raise Exception.Create('OBJECT cannot be used in compile mode');
+  if CurObjType >= 0 then raise Exception.Create('OBJECT: already defining a type');
+  nm := NextRawToken;
+  if nm = '' then raise Exception.Create('OBJECT requires a name');
+  tid := Length(ObjTypes);
+  SetLength(ObjTypes, tid + 1);
+  ObjTypes[tid].TName := UpperCase(nm);
+  ObjTypes[tid].Parent := -1;
+  ObjTypes[tid].SlotCount := 0;
+  ObjTypes[tid].Sealed := False;
+  w := AddWord(nm, @OpTypeRuntime);
+  w^.Param := Pointer(PtrUInt(tid));
+  CurObjType := tid;
+end;
+
+(* END-OBJECT ( -- ) close the current type. *)
+procedure OpEndObject;
+begin
+  if CurObjType < 0 then raise Exception.Create('END-OBJECT without OBJECT');
+  CurObjType := -1;
+end;
+
+(* NEW ( typeid -- obj ) allocate a zeroed instance in the object store. *)
+procedure OpNew;
+var
+  v: TForthValue;
+  tid, base, i, slots: Integer;
+begin
+  v := PopD;
+  if v.VType <> ftInteger then raise Exception.Create('NEW requires a type');
+  tid := v.IntVal;
+  if (tid < 0) or (tid > High(ObjTypes)) then raise Exception.Create('NEW: unknown type');
+  slots := ObjTypes[tid].SlotCount;
+  if ObjStorePtr + slots > OBJ_STORE_SIZE then raise Exception.Create('object store full');
+  base := ObjStorePtr;
+  for i := 0 to slots - 1 do ObjStore[base + i] := MakeInt(0);
+  Inc(ObjStorePtr, slots);
+  PushD(MakeObject(tid, base));
+end;
+
+(* M: <TYPE> <selector> ... ; define and attach a method. *)
+procedure OpMethodDef;
+var
+  tn, sel: ShortString;
+  tid: Integer;
+begin
+  if State = 1 then raise Exception.Create('M: cannot be nested in a definition');
+  tn := NextRawToken;
+  if tn = '' then raise Exception.Create('M: requires a type name');
+  tid := FindObjType(tn);
+  if tid < 0 then raise Exception.Create('M: unknown type ' + tn);
+  if ObjTypes[tid].Sealed then raise Exception.Create('M: type ' + tn + ' is sealed');
+  sel := NextRawToken;
+  if sel = '' then raise Exception.Create('M: requires a selector');
+  CompilingMethod := True;
+  CompMethodType := tid;
+  CompMethodSel := UpperCase(sel);
+  State := 1;
+  CompilePtr := 0;
+  BranchFixupCount := 0;
+  CompilingWordName := UpperCase(sel);
+  CompLocalCount := 0;
+  UsesLocals := False;
+  pCurrentDef := nil;
 end;
 
 procedure OpVars; (* .VARS ( -- ) *)
@@ -4129,6 +4439,12 @@ begin
   AddWord('FIELD', @OpField);
   AddWord('END-STRUCT', @OpEndStruct);
 
+  (* Objects *)
+  AddWord('OBJECT', @OpObjectDef);
+  AddWord('END-OBJECT', @OpEndObject);
+  AddWord('NEW', @OpNew);
+  AddWord('M:', @OpMethodDef);
+
   (* Free-List Heap Allocator *)
   AddWord('ALLOC', @OpAlloc);
   AddWord('FREE', @OpFree);
@@ -4449,6 +4765,8 @@ begin
         LocalBase := 0;
         QSP := 0;
         pCurrentDef := nil;
+        CompilingMethod := False;
+        CurObjType := -1;
       end;
     end;
   end;
