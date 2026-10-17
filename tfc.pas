@@ -1570,12 +1570,48 @@ begin
   WriteLn('====================================');
 end;
 
+(* Print Count bytes starting at StartAddr of the byte array at Base as a
+   16-byte-aligned hex-and-ASCII grid.  Shared by DUMP and .THEAP. *)
+procedure HexDump(Base: PByte; StartAddr, Count: Integer);
+var
+  EndAddr, RowStart, i: Integer;
+  b: Byte;
+  AsciiStr: ShortString;
+begin
+  if Count <= 0 then Exit;
+  EndAddr := StartAddr + Count;
+  RowStart := StartAddr - (StartAddr mod 16);
+  while RowStart < EndAddr do
+  begin
+    Write('$', IntToHex(RowStart, 4), ': ');
+    AsciiStr := '';
+    for i := 0 to 15 do
+    begin
+      if (RowStart + i >= StartAddr) and (RowStart + i < EndAddr) then
+      begin
+        b := Base[RowStart + i];
+        Write(IntToHex(b, 2), ' ');
+        if (b >= 32) and (b <= 126) then
+          AsciiStr := AsciiStr + Char(b)
+        else
+          AsciiStr := AsciiStr + '.';
+      end
+      else
+      begin
+        Write('   ');
+        AsciiStr := AsciiStr + ' ';
+      end;
+      if i = 7 then Write(' ');
+    end;
+    WriteLn('| ', AsciiStr);
+    Inc(RowStart, 16);
+  end;
+end;
+
 procedure OpDump; (* DUMP ( addr count -- ) *)
 var
   vCount, vAddr: TForthValue;
-  StartAddr, Count, i, j, LineBytes: Integer;
-  b: Byte;
-  AsciiStr: String;
+  StartAddr, Count: Integer;
 begin
   vCount := PopD;
   vAddr := PopD;
@@ -1607,37 +1643,7 @@ begin
     Count := HEAP_SIZE - StartAddr;
 
   WriteLn('=== HEAP DUMP ($', IntToHex(StartAddr, 4), ' - ', Count, ' bytes) ===');
-
-  i := 0;
-  while i < Count do
-  begin
-    Write('$', IntToHex(StartAddr + i, 4), ': ');
-
-    LineBytes := 16;
-    if (i + LineBytes) > Count then
-      LineBytes := Count - i;
-
-    AsciiStr := '';
-    for j := 0 to 15 do
-    begin
-      if j < LineBytes then
-      begin
-        b := Heap[StartAddr + i + j];
-        Write(IntToHex(b, 2), ' ');
-        if (b >= 32) and (b <= 126) then
-          AsciiStr := AsciiStr + Char(b)
-        else
-          AsciiStr := AsciiStr + '.';
-      end
-      else
-        Write('   ');
-      if j = 7 then Write(' ');
-    end;
-
-    WriteLn('| ', AsciiStr);
-    Inc(i, 16);
-  end;
-
+  HexDump(@Heap[0], StartAddr, Count);
   WriteLn('=========================================');
 end;
 
@@ -2957,9 +2963,7 @@ end;
 procedure OpTargetHeapDump; (* .THEAP ( taddr len -- ) *)
 var
   vLen, vAddr: TForthValue;
-  StartAddr, LengthVal, EndAddr, RowStart, i: Integer;
-  b: Byte;
-  AsciiStr: ShortString;
+  StartAddr, LengthVal, EndAddr: Integer;
 begin
   vLen := PopD;
   vAddr := PopD;
@@ -2988,31 +2992,7 @@ begin
   if EndAddr > TARGET_SIZE then EndAddr := TARGET_SIZE;
 
   WriteLn('=== TARGET HEAP DUMP ($', IntToHex(StartAddr, 4), ' to $', IntToHex(EndAddr - 1, 4), ') ===');
-  RowStart := StartAddr - (StartAddr mod 16);
-  while RowStart < EndAddr do
-  begin
-    Write('$', IntToHex(RowStart, 4), ': ');
-    AsciiStr := '';
-    for i := 0 to 15 do
-    begin
-      if (RowStart + i >= StartAddr) and (RowStart + i < EndAddr) then
-      begin
-        b := TargetHeap[RowStart + i];
-        Write(IntToHex(b, 2), ' ');
-        if (b >= 32) and (b <= 126) then
-          AsciiStr := AsciiStr + Char(b)
-        else
-          AsciiStr := AsciiStr + '.';
-      end
-      else
-      begin
-        Write('   ');
-        AsciiStr := AsciiStr + ' ';
-      end;
-    end;
-    WriteLn('| ', AsciiStr);
-    Inc(RowStart, 16);
-  end;
+  HexDump(@TargetHeap[0], StartAddr, EndAddr - StartAddr);
   WriteLn('===================================================');
 end;
 
