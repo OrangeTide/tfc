@@ -98,7 +98,6 @@ type
   TEditorBuffer = record
     Lines: array[1..MAX_EDITOR_LINES] of ShortString;
     LineCount: Integer;
-    CurrentLine: Integer;
   end;
 
   (* Record of a named heap allocation (VARIABLE / BUFFER:). *)
@@ -1774,7 +1773,6 @@ begin
   for i := 1 to MAX_EDITOR_LINES do
     EdBuffer.Lines[i] := '';
   EdBuffer.LineCount := 0;
-  EdBuffer.CurrentLine := 1;
   WriteLn('Editor buffer cleared.');
 end;
 
