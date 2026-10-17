@@ -347,6 +347,22 @@ begin
     Result := '';
 end;
 
+(* A filename argument: a string on the data stack if present, otherwise the
+   next token on the line.  Used by SAVE-BUF/LOAD-BUF/BLOCK-FILE/SAVE-TARGET. *)
+function FileNameArg: ShortString;
+var
+  v: TForthValue;
+begin
+  if (DSP > 0) and (DStack[DSP].VType = ftString) then
+  begin
+    v := PopD;
+    if v.StrPtr <> nil then Result := v.StrPtr^ else Result := '';
+    FreeValue(v);
+  end
+  else
+    Result := NextRawToken;
+end;
+
 (* --- Direct Threading Engine --- *)
 
 procedure ExecuteEngine;
@@ -1854,20 +1870,11 @@ end;
 
 procedure OpEditSave; (* SAVE-BUF ( filename-str -- ) or SAVE-BUF <name> *)
 var
-  v: TForthValue;
   FileName: ShortString;
   F: TextFile;
   i: Integer;
 begin
-  if (DSP > 0) and (DStack[DSP].VType = ftString) then
-  begin
-    v := PopD;
-    if v.StrPtr <> nil then FileName := v.StrPtr^ else FileName := '';
-    FreeValue(v);
-  end
-  else
-    FileName := NextRawToken;
-
+  FileName := FileNameArg;
   if Trim(FileName) = '' then
     raise Exception.Create('SAVE-BUF requires a filename');
 
@@ -1888,21 +1895,12 @@ end;
 
 procedure OpEditLoad; (* LOAD-BUF ( filename-str -- ) or LOAD-BUF <name> *)
 var
-  v: TForthValue;
   FileName: ShortString;
   F: TextFile;
   LineStr: String;
   i: Integer;
 begin
-  if (DSP > 0) and (DStack[DSP].VType = ftString) then
-  begin
-    v := PopD;
-    if v.StrPtr <> nil then FileName := v.StrPtr^ else FileName := '';
-    FreeValue(v);
-  end
-  else
-    FileName := NextRawToken;
-
+  FileName := FileNameArg;
   if Trim(FileName) = '' then
     raise Exception.Create('LOAD-BUF requires a filename');
 
@@ -2275,16 +2273,10 @@ end;
 
 procedure OpBlockFile; (* BLOCK-FILE ( filename-str -- ) or BLOCK-FILE <name> *)
 var
-  v: TForthValue;
+  nm: ShortString;
 begin
-  if (DSP > 0) and (DStack[DSP].VType = ftString) then
-  begin
-    v := PopD;
-    if v.StrPtr <> nil then BlockFileName := v.StrPtr^;
-    FreeValue(v);
-  end
-  else
-    BlockFileName := NextRawToken;
+  nm := FileNameArg;
+  if nm <> '' then BlockFileName := nm;
   WriteLn('Block file target set to: ', BlockFileName);
 end;
 
@@ -2921,19 +2913,11 @@ end;
 
 procedure OpSaveTargetImage; (* SAVE-TARGET ( filename-str -- ) or SAVE-TARGET <name> *)
 var
-  v: TForthValue;
   FileName: ShortString;
   F: File;
   curr: PTargetWord;
 begin
-  if (DSP > 0) and (DStack[DSP].VType = ftString) then
-  begin
-    v := PopD;
-    if v.StrPtr <> nil then FileName := v.StrPtr^ else FileName := '';
-    FreeValue(v);
-  end
-  else
-    FileName := NextRawToken;
+  FileName := FileNameArg;
   if FileName = '' then FileName := 'TARGET.BIN';
 
   AssignFile(F, FileName);
