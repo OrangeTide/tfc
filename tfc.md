@@ -1,0 +1,518 @@
+# tfc: Typed Forth Calculator
+
+tfc is a dynamically typed, dual-stack, direct-threaded Forth interpreter with
+a cross-compiling metacompiler and a lightweight object system. Values carry a
+runtime type tag, arithmetic promotes across numeric types, and definitions are
+compiled to a threaded code array.
+
+This manual documents the language as it is (v1). A statically typed successor
+is designed separately in [V2-SPEC.md](V2-SPEC.md); v1 stays dynamic.
+
+## Building and running
+
+```
+make tfc          # build the interpreter (fpc)
+make check        # build and run the torture test suite
+./tfc             # start the REPL
+./tfc < file.fth  # run a script from standard input
+```
+
+The REPL prompts with `ok>` when interpreting and `compiling>` while a
+definition is open. Type `BYE` to quit. Load a file from inside a session with
+`"path" INCLUDE`.
+
+A line is split into whitespace-separated tokens, with double-quoted strings
+kept whole. Comments: `\` runs to end of line, and `( ... )` is an inline
+comment.
+
+## Values and types
+
+Every stack item is a tagged value. The types are:
+
+- Integer: a 32-bit signed integer. Literals like `42` and `-7`.
+- Double: a 64-bit integer. A literal outside the 32-bit range, such as
+  `5000000000`, becomes a Double automatically.
+- Real: a double-precision float. Literals with a decimal point, such as `2.5`.
+- String: text. Literals in double quotes, such as `"hello"`.
+- DataAddr: an address into the byte heap, produced by `HERE`, `ALLOC`, a
+  `VARIABLE`, and similar.
+- CodeAddr: an execution token, produced by `'` and `[: ... ;]`.
+- Object: a handle to an instance in the object store, produced by `NEW`.
+
+Comparisons and logical results use Forth flags: true is `-1`, false is `0`.
+For branching, a value is false when it is zero, an empty string, a nil
+address, or a zero data address, and true otherwise.
+
+### Numeric promotion
+
+Mixed arithmetic promotes to the wider type by rank: Integer is narrower than
+Double, which is narrower than Real. For example `5 2.0 *` yields the Real
+`10.0`, and `5000000000 2 *` yields a Double.
+
+## Stacks
+
+tfc has a data stack (where values live) and a return stack (used by the engine
+for return addresses, loop control, and explicit transfers).
+
+Stack effect comments are written `( before -- after )`, top of stack on the
+right.
+
+## Arithmetic and comparison
+
+```
++  ( a b -- a+b )      add, or string concatenation when either side is a string
+-  ( a b -- a-b )
+*  ( a b -- a*b )
+/  ( a b -- a/b )
+MOD ( a b -- a%b )
+=  ( a b -- flag )     equal (works across types; unlike types compare unequal)
+<  ( a b -- flag )     less than
+>  ( a b -- flag )     greater than
+```
+
+`"val=" 42 +` gives `"val=42"`, and `"x" "y" +` gives `"xy"`.
+
+Higher math, all producing Real:
+
+```
+SIN  ( n -- r )
+COS  ( n -- r )
+SQRT ( n -- r )
+POW  ( base exp -- r )
+```
+
+## Stack manipulation
+
+Primitives:
+
+```
+DROP ( a -- )
+DUP  ( a -- a a )
+SWAP ( a b -- b a )
+OVER ( a b -- a b a )
+PICK ( ... n -- ... x )   copy the item n deep, 0-based ( 0 PICK = DUP )
+ROLL ( ... n -- ... x )   rotate the item n deep to the top ( 1 ROLL = SWAP )
+>R   ( a -- )             move to the return stack
+R>   ( -- a )             move back from the return stack
+R@   ( -- a )             copy the top of the return stack
+```
+
+From the prelude (defined in Forth, loaded at startup):
+
+```
+NIP ( a b -- b )        TUCK ( a b -- b a b )     2DROP ( a b -- )
+2DUP ( a b -- a b a b )  ROT ( a b c -- b c a )    -ROT ( a b c -- c a b )
+NEGATE ( n -- -n )       1+ ( n -- n+1 )           1- ( n -- n-1 )
+0= ( n -- flag )         0< ( n -- flag )          0> ( n -- flag )
+<> ( a b -- flag )       <= ( a b -- flag )        >= ( a b -- flag )
+?DUP ( n -- n n | 0 )    duplicate only if non-zero
+```
+
+## Strings
+
+```
+STRLEN ( s -- n )
+CONCAT ( a b -- ab )
+SUBSTR ( s start len -- sub )   start is 1-based
+>STR  ( x -- s )   convert a value to its string form
+>INT  ( s -- n )   parse an integer
+>REAL ( s -- r )   parse a real
+```
+
+## Printing and inspection
+
+```
+.      ( x -- )    print a value followed by a space
+CR     ( -- )      print a newline
+.S     ( -- )      print the data stack as <depth> then each value
+.TYPES ( -- )      show the data stack with type names (non-destructive)
+.RTYPES ( -- )     same for the return stack
+WORDS  ( -- )      list the dictionary; WORDS <prefix> filters by next token
+DUMP   ( addr n -- )   hex dump n bytes of the byte heap
+```
+
+## Defining words
+
+```
+: NAME ... ;
+```
+
+`:` begins a definition and `;` ends it. Inside a definition, numbers and words
+are compiled rather than executed. Example:
+
+```
+: SQUARE DUP * ;
+5 SQUARE .        \ prints 25
+```
+
+`IMMEDIATE` marks the most recently defined word so it runs during compilation
+instead of being compiled. `POSTPONE <name>` defers a word: for an immediate
+word it compiles that word's compile-time behavior, for a plain word it
+compiles a call. These are the tools the prelude uses to build `CASE`.
+
+`RECURSE` compiles a call to the word currently being defined. A word's own name
+is not visible in its body (so a redefinition can still refer to the previous
+word of that name), so recursion uses `RECURSE`:
+
+```
+: FACT DUP 2 < IF DROP 1 ELSE DUP 1 - RECURSE * THEN ;
+5 FACT .          \ prints 120
+```
+
+## Control flow
+
+Conditionals:
+
+```
+: ABS DUP 0 < IF 0 SWAP - THEN ;
+: SGN DUP 0 < IF DROP -1 ELSE DROP 1 THEN ;
+```
+
+Counted loops, with `I` and `J` for the innermost and next-outer loop index:
+
+```
+: SUM10 0 11 1 DO I + LOOP ;     \ 0 to 10
+: GRID 0 3 0 DO 3 0 DO 1 + LOOP LOOP ;
+```
+
+`DO` takes `( limit start -- )` and `LOOP` increments until the index reaches
+the limit.
+
+Pre-test loops:
+
+```
+: COUNTDOWN BEGIN DUP . 1 - DUP WHILE REPEAT DROP ;
+```
+
+`BEGIN` marks the top, `WHILE` consumes a flag and exits when it is false, and
+`REPEAT` jumps back to `BEGIN`.
+
+Multi-way selection (from the prelude). `CASE` consumes the selector; a matching
+`OF` runs its clause, and the default runs with the selector still on top, which
+`ENDCASE` then drops:
+
+```
+: CLASSIFY CASE
+  1 OF 10 ENDOF
+  2 OF 20 ENDOF
+  99 SWAP
+ENDCASE ;
+1 CLASSIFY .      \ 10
+5 CLASSIFY .      \ 99
+```
+
+## Locals (named arguments)
+
+A `{ ... }` list at the head of a definition binds the top stack items to names,
+right to left. A name reads its value and shadows any dictionary word of the
+same name. The frame is torn down automatically at `;`.
+
+```
+: AVG { a b } a b + 2 / ;
+10 20 AVG .       \ 15
+```
+
+Locals work with `RECURSE`, each call getting its own frame.
+
+## Quotations
+
+`[: ... ;]` compiles an anonymous word and leaves its execution token on the
+stack, for use with `EXECUTE` and higher-order words.
+
+```
+: APPLY EXECUTE ;
+5 [: 2 + ;] APPLY .          \ 7
+
+: TIMES SWAP 0 DO DUP EXECUTE LOOP DROP ;
+3 [: 42 . ;] TIMES           \ prints 42 three times
+```
+
+A quotation may contain control flow and may read a local while the defining
+word's frame is live. Note: `I` and `J` do not reach an enclosing loop from
+inside a quotation, because `EXECUTE` adds a return frame.
+
+## Execution tokens and error handling
+
+```
+'       ( "name" -- xt )   look up a word's execution token
+EXECUTE ( xt -- )          run an execution token
+CATCH   ( xt -- code )     run xt, returning 0 normally or the THROW code
+THROW   ( n -- )           raise; unwinds to the nearest CATCH
+```
+
+```
+: GOOD 42 ;
+: BAD 99 THROW ;
+' GOOD EXECUTE .       \ 42
+' BAD CATCH .          \ 99
+' GOOD CATCH .         \ 0
+```
+
+## Memory
+
+### Byte heap
+
+```
+HERE  ( -- addr )     the next free byte-heap address
+ALLOT ( n -- )        reserve n bytes
+!     ( n addr -- )   store a cell
+@     ( addr -- n )   fetch a cell
+C!    ( b addr -- )   store a byte
+C@    ( addr -- b )   fetch a byte
+```
+
+### Named heap variables
+
+```
+VARIABLE COUNTER      \ COUNTER pushes its address
+42 COUNTER !
+COUNTER @ .           \ 42
+10 BUFFER: SCRATCH    \ reserve 10 bytes; SCRATCH pushes its address
+.VARS                 \ list named heap allocations
+```
+
+### Free-list allocator
+
+A separate region in the upper half of the byte heap, with reuse:
+
+```
+ALLOC ( size -- addr )
+FREE  ( addr -- )      ( also frees an object, see below )
+.HEAPMAP ( -- )        show the allocator's blocks
+```
+
+## Records
+
+Records are raw-memory aggregates over the byte heap. Each `FIELD` is an
+accessor that adds its offset to a base address, and `END-STRUCT` names a size
+constant for `ALLOC`.
+
+```
+STRUCT
+  FIELD CX            \ ( addr -- addr+0 )
+  FIELD CY            \ ( addr -- addr+4 )
+END-STRUCT COORD      \ COORD pushes the byte size
+
+: SUM COORD ALLOC { p }
+  3 p CX ! 4 p CY !
+  p CX @ p CY @ + p FREE ;
+```
+
+Fields are one cell each, accessed through the byte-heap `!` and `@`. The dot
+naming convention is reserved for object accessors. For typed, method-bearing
+aggregates, use objects.
+
+## Objects
+
+Objects are the lightweight object model. An instance is a first-class handle
+on the stack, held in a value-cell store, so a field may hold any type. Methods
+are generic words that dispatch on the type of the top-of-stack receiver. By
+convention a method or accessor is named with a leading dot.
+
+### Defining a type
+
+```
+OBJECT POINT
+  FIELD .X            \ generates getter .X ( obj -- v ) and setter .X! ( v obj -- )
+  FIELD .Y
+END-OBJECT
+```
+
+`POINT` becomes a word that pushes the type id, consumed by `NEW`.
+
+### Methods
+
+`M: TYPE .selector ... ;` defines a method and attaches it to the type. The
+receiver is on top of the stack when a method runs, so accessors that consume it
+are paired with `DUP` as needed.
+
+```
+M: POINT .area DUP .X SWAP .Y * ;
+
+POINT NEW           \ a zeroed instance on the stack
+3 OVER .X!
+4 OVER .Y!
+DUP .area .         \ 12
+FREE
+```
+
+### Construction
+
+`NEW` allocates a zeroed instance. If the type defines `.init`, `NEW` runs it as
+`( args ... obj -- obj )`, so a constructor can take arguments and set fields.
+
+```
+OBJECT CIRCLE
+  FIELD .R
+END-OBJECT
+M: CIRCLE .init { r self } r self .R! self ;
+M: CIRCLE .area DUP .R SWAP .R * ;
+5 CIRCLE NEW DUP .area . FREE    \ 25
+```
+
+### Inheritance
+
+`OBJECT CHILD EXTENDS PARENT ...` derives a type. The child's fields follow the
+parent's in memory, so inherited accessors work on a child and a child handle is
+usable where a parent is expected. A method defined on the child with a selector
+the parent also has overrides it. Dispatch is always on the runtime type, so an
+inherited method that calls a selector reaches the child's override (virtual
+dispatch).
+
+```
+OBJECT SHAPE FIELD .NAME END-OBJECT
+M: SHAPE .area 0 SWAP DROP ;
+M: SHAPE .scaled DUP .area 2 * SWAP DROP ;
+OBJECT BOX EXTENDS SHAPE FIELD .W FIELD .H END-OBJECT
+M: BOX .area DUP .W SWAP .H * ;
+3 BOX NEW 4 OVER .W! 5 OVER .H! DUP .scaled . FREE   \ 40
+```
+
+### Open, sealed, copy, free
+
+A type is open by default, so methods may be attached at any time. `SEALED TYPE`
+closes it, after which `M:` on that type is rejected. `COPY ( obj -- obj2 )`
+clones an instance, one level deep (string fields are copied, a field holding
+another object is shared). `FREE ( obj -- )` reclaims an instance; the same
+`FREE` word also frees byte-heap allocations. Lifetime is manual: a freed object
+leaves other handles to it dangling.
+
+## Vocabularies
+
+tfc supports multiple word lists and a search order.
+
+```
+VOCABULARY TOOLS      \ create a vocabulary
+ALSO TOOLS            \ add it to the search order
+DEFINITIONS           \ new definitions go into the top of the order
+: HELPER 123 ;
+ONLY FORTH            \ reset the search order to just FORTH
+```
+
+Also available: `WORDLIST`, `GET-CURRENT`, `SET-CURRENT`, `GET-ORDER`,
+`SET-ORDER`, `ORDER`.
+
+## Text editor and blocks
+
+A line buffer for building and running small programs:
+
+```
+CLEAR                 \ empty the buffer
+"10 20 +" APPEND      \ add a line
+"100 +" APPEND
+LIST                  \ show the buffer
+RUN                   \ evaluate the buffer, leaving its result
+"1 +" APPEND
+1 "100" INSERT-LINE   \ insert a line
+DELETE-LINE           \ remove a line
+"DUP +" "DUP *" FIND-REPLACE
+"prog.fth" SAVE-BUF
+"prog.fth" LOAD-BUF
+EDIT                  \ interactive line entry
+```
+
+A 64 by 16 screen block editor backed by a file:
+
+```
+"screens.blk" BLOCK-FILE
+1 LIST-BLOCK
+1 EDIT-BLOCK
+1 SAVE-BLOCK
+1 LOAD-BLOCK
+1 EVAL-BLOCK          \ evaluate the block as source
+```
+
+## Files
+
+```
+"path" INCLUDE        \ read and evaluate a file
+OPEN-FILE  ( "name" mode -- handle )   mode 0 read, 1 write, 2 append
+READ-LINE  ( handle -- line )
+WRITE-LINE ( line handle -- )
+CLOSE-FILE ( handle -- )
+```
+
+## Metacompiler
+
+The metacompiler cross-compiles a separate, token-threaded target program into
+its own image and runs it on a small opcode virtual machine. It is the
+tinylang-shaped part of tfc.
+
+### Defining target words
+
+```
+T: SQUARE DUP * T;
+5 1 T' SQUARE RUN-TARGET .      \ 25
+```
+
+`T:` begins a target definition and `T;` ends it. Inside, every token is
+compiled into the target image. `T'` returns a target execution token and
+`RUN-TARGET ( args ... n xt -- results )` runs it with `n` arguments taken from
+the data stack.
+
+The target vocabulary (usable only inside `T: ... T;`):
+
+- Stack and math: `DUP DROP SWAP OVER ROT NIP TUCK 2DUP + - * / MOD NEGATE 1+ 1-`
+- Logic and compare: `= < > AND OR XOR`
+- Output: `.` `CR` `EMIT` and a `"..."` string literal that prints
+- Memory: `@` `!`
+- Loops: `TDO ... TLOOP` with `I` and `J`
+- Conditionals: `TIF ... TELSE ... TTHEN`
+- Pre-test loops: `TBEGIN ... TUNTIL` and `TBEGIN ... TAGAIN`
+- Integer literals, and `TPOSTPONE` to force-compile a word
+
+### Stack-effect checking
+
+A target word may declare a stack effect with a `( in -- out )` comment, which
+turns on compile-time checking for that word. The checker models stack depth as
+opcodes are emitted, requires both arms of `TIF`/`TELSE`/`TTHEN` and each loop
+body to stay balanced, and verifies the body matches the declaration at `T;`.
+Words with no declaration compile unchecked.
+
+```
+T: SUMN ( n -- n ) 0 SWAP 0 TDO I + TLOOP T;
+```
+
+### Target data and introspection
+
+```
+TVARIABLE V              \ a target variable; V pushes its address in target code
+7 TCONSTANT SEVEN        \ a target constant
+TCREATE NAME             \ a target header pointing at the current image position
+THERE  ( -- taddr )      \ current target image position
+TALLOT ( n -- )          \ reserve target bytes
+T, ( n -- )              \ emit a cell
+TC, ( b -- )             \ emit a byte
+T@ ( taddr -- n )        \ read a target cell
+T! ( n taddr -- )        \ patch a target cell
+TOPCODE <name> ( -- op ) \ the opcode number for a target mnemonic
+TWORDS ( -- )            \ list target words
+TSEE <name>              \ disassemble a target word
+0 64 .THEAP              \ dump a range of the target image
+"img.tgt" SAVE-TARGET    \ save the image
+"img.tgt" LOAD-TARGET    \ load an image
+```
+
+### Extending the target with host macros
+
+`T@`, `T!`, and `TOPCODE` let host code hand-assemble target words. `TMACRO`
+marks a host word as a target macro, so it runs during target compilation and
+can be used inside `T:` like the built-in control words. This lets new target
+control flow be defined in host Forth with no change to the Pascal core.
+
+```
+: MIF   TOPCODE ZBRANCH T, THERE 0 T, ;  TMACRO
+: MTHEN THERE SWAP T! ;                   TMACRO
+T: MABS DUP 0 < MIF 0 SWAP - MTHEN T;
+```
+
+A target macro cannot be used inside an effect-checked target word, since the
+checker cannot model the opcodes a macro emits directly.
+
+## Testing
+
+`tests/torture.fth` is a self-checking exerciser: each test prints a label and
+`PASS` or `FAIL`. `tests/run.sh` runs it through the interpreter and fails the
+build on any `FAIL`, error, or unknown word, on a missing completion marker, or
+on a non-empty final stack. It also runs small negative fixtures that must be
+rejected and recovered from. Run everything with `make check`.

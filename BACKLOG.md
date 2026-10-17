@@ -94,11 +94,23 @@ tinylang-shaped part of tfc (small opcode VM, cross-compile, image, TSEE).
 - **Records.** **Done.** STRUCT / FIELD / END-STRUCT: each FIELD is an
   `( addr -- addr+offset )` one-cell accessor and END-STRUCT names a size
   constant for ALLOC. Implemented as Pascal defining words (like
-  VARIABLE/BUFFER:). Fields are integer cells only. Sized and typed fields
-  (string, buffer, or nested-record members) turned out to belong with static
-  typing, since a typed field needs a typed storage slot. That line of thought
-  led to the v2 investigation below, so typed fields are specified there, not
-  bolted onto v1's byte-heap records.
+  VARIABLE/BUFFER:). Fields are integer cells only. These are the raw-memory
+  records; the typed, method-bearing aggregate is the object system below.
+- **Objects (dynamic, v1).** **Done.** A lightweight OO model that doubles as
+  the runtime substrate for v2. Instances are first-class handles on the stack
+  (ftObject) into a value-cell object store, so a field holds any type. Design
+  was fixed in an interview: single-receiver dispatch, open/sealed method sets
+  (no separate interface types), reference handles with explicit COPY. Surface:
+  methods are generic words that dispatch on the top-of-stack receiver, named
+  `.selector` by convention; fields generate dispatching getter `.x` and setter
+  `.x!`; `OBJECT [EXTENDS parent] ... FIELD ... END-OBJECT` defines a type;
+  `M: TYPE .sel ... ;` attaches or overrides a method; `NEW` allocates and runs
+  an optional `.init ( args obj -- obj )`; `SEALED` closes a type; `COPY` clones
+  an instance (one level deep); `FREE` reclaims it via an object-store free
+  list. Single-parent inheritance with prefix layout gives virtual dispatch.
+  Aligned to [V2-SPEC.md](V2-SPEC.md); v2 adds static dispatch over the same
+  tables. Deferred: recursive deep COPY, double-free and use-after-free
+  protection, field type annotations (fields are dynamically typed in v1).
 - **Modules.** Essentially already provided by the existing vocabulary words
   (VOCABULARY / ALSO / ONLY / DEFINITIONS / ORDER). Like item #3, this is
   validation rather than new work unless we want module-scoped imports beyond
