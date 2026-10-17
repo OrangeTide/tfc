@@ -1,0 +1,277 @@
+# tfc v2: a statically typed concatenative language
+
+This is a design specification, not an implementation plan with dates. It
+describes what tfc v2 is, the type system it rests on, the word set it keeps or
+drops, and the order it could be built in.
+
+## Relationship to v1
+
+v1 is the current tfc: a dynamically typed Forth. Values carry a runtime type
+tag (`TForthValue`), arithmetic promotes at runtime (`MatchMathTypes`), and the
+only compile-time stack model is the target metacompiler's arity and depth
+checker. v1 stays exactly as it is. It is the working prototype that informed
+this spec, and it remains the dynamic language.
+
+v2 is a separate language and a separate implementation. It is statically
+typed: every word has a known stack effect, and a program is checked before it
+runs. Full Forth compatibility is not a goal. Words that cannot be given a
+single static stack effect are adapted or removed rather than kept.
+
+The payoff is that a large class of errors is caught at compile time, before
+the first test runs: stack underflow, arity mismatch, type mismatch, and
+branches that would leave the stack in different shapes.
+
+## The core idea: row-polymorphic stack effects
+
+A type per stack slot is not enough, because `DUP` must work on any stack. The
+established solution, used by Cat, Kitten, and Factor's stack checker, is to
+type each word with a stack effect that includes a row variable standing for
+the untouched rest of the stack.
+
+Notation used in this document:
+
+- Lowercase letters `a b c` are element type variables (one stack slot each).
+- An uppercase `R` or `S` is a row variable (a whole sub-stack, the part a word
+  does not touch).
+- A stack effect is written `( inputs -- outputs )`, both sides sharing the
+  same row variable when the remainder is preserved.
+
+Examples:
+
+```
+DUP   : ( R a      -- R a a )
+DROP  : ( R a      -- R )
+SWAP  : ( R a b     -- R b a )
+OVER  : ( R a b     -- R a b a )
+ROT   : ( R a b c   -- R b c a )
+NIP   : ( R a b     -- R b )
+TUCK  : ( R a b     -- R b a b )
+```
+
+Composition is unification: when word `f : (R -- S)` is followed by word
+`g : (S' -- T)`, the checker unifies `S` with `S'`. If they unify, the combined
+effect is `(R -- T)` under the resulting substitution. If they do not, it is a
+type error at the point of composition.
+
+A colon definition's effect is inferred by threading this unification through
+its body. Annotations are optional and used at boundaries (see Inference
+below).
+
+## Types
+
+Base types:
+
+- `Int`: 64-bit signed integer. v2 drops v1's split between 32-bit Integer and
+  64-bit Double. There is one integer type.
+- `Real`: double-precision float.
+- `Bool`: a distinct boolean type. Comparisons produce `Bool`, and `IF`
+  consumes `Bool`. v2 does not reuse integers as flags.
+- `String`: an immutable string value.
+- `Addr`: a typed memory address, where needed for the object store and raw
+  memory words.
+
+Compound types:
+
+- Quotation or function types, written `( A -- B )` as a value. A quotation
+  literal has a stack effect, and that effect is its type.
+- Record and object types, named, with typed fields. See Records and objects.
+
+There is no implicit numeric coercion in the base spec. `Int` and `Real` do not
+mix without an explicit conversion (`>REAL`, `>INT`). This keeps inference
+simple and behavior predictable. Implicit `Int` to `Real` widening is listed as
+an open question, not adopted.
+
+## Inference and annotations
+
+The chosen approach is inference with boundary annotations:
+
+- Each `:` definition infers its stack effect from its body by unification.
+- An author may annotate a definition with an explicit effect. The annotation
+  is checked against the inferred effect, and a mismatch is an error. This is
+  used at public boundaries and for documentation.
+- Where inference cannot proceed without help (recursive definitions, see
+  below), an annotation is required rather than optional.
+
+Recursion: a recursive word cannot have its effect inferred from a body that
+calls itself, because the body's type depends on the word's type. v2 requires
+an explicit effect annotation on any word that uses `RECURSE`, and checks the
+body against it. This mirrors how the v1 target checker handles recursion
+through a declared effect.
+
+## Control flow
+
+Control flow is typed through quotations, which keeps the rules uniform and
+makes the constructs ordinary words rather than special syntax.
+
+- `IF` takes a boolean and two quotations with the same effect:
+  `IF : ( R Bool (R -- S) (R -- S) -- S )`. Both arms must have the same
+  effect. A conditional that would leave different types, or a different number
+  of items, on the two arms is illegal. This is the central restriction.
+- A single-armed `IF` (then with no else) requires the then-arm to be stack
+  neutral: `( R -- R )`.
+- Counted and pre-test loops require their body to be stack neutral per
+  iteration: `( R -- R )`. The loop index word has a fixed `Int` type inside
+  the loop.
+
+Surface syntax may still offer `IF ... ELSE ... THEN` and `BEGIN ... WHILE ...
+REPEAT` for readability, lowering to the quotation-typed forms above.
+
+## Quotations and higher order
+
+A quotation literal `[: ... ;]` has a function type equal to its own inferred
+effect:
+
+```
+[: 2 + ;]   : ( R -- R ( S Int -- S Int ) )
+EXECUTE     : ( R ( R -- S ) -- S )
+```
+
+`EXECUTE` runs a quotation whose input row matches the current stack. This is
+higher-order typing, and it is what lets map-style and apply-style words be
+written and checked. The v1 quotations exist but carry no type; in v2 a
+quotation carries its effect, and that is the only form.
+
+## Numerics and overloading
+
+Arithmetic is overloaded and resolved at compile time by operand types:
+
+```
++  : ( R Int Int -- R Int )      and      ( R Real Real -- R Real )
+```
+
+The checker selects the instance from the operand types already on the type
+stack. Mixed `Int` and `Real` operands are a type error until converted with an
+explicit word. String joining is a distinct word (for example `CONCAT`), not an
+overload of `+`, so the numeric operators stay closed over numbers.
+
+## Records and objects
+
+Records and objects are the same feature: a named type with typed fields, held
+in a value-cell object store rather than the raw byte heap, so a field may hold
+any type including a string or another object.
+
+- A type descriptor records: name, optional single parent, field table (name,
+  type, slot), method table (selector, effect, implementation), a sealed flag,
+  and the total slot count.
+- An instance is a value carrying its type identity and a handle into the
+  object store. It is first class on the stack.
+- Field accessors are typed: reading a field of type `T` has effect
+  `( R Self -- R T )`, writing it has effect `( R T Self -- R )`.
+
+Default value semantics are by reference with explicit lifetime: a handle is
+copied by `DUP` (an alias), and freed explicitly, consistent with v1's
+`ALLOC` and `FREE`. A `COPY` word performs a deep value copy when value
+semantics are wanted. Copy-on-write and small-record-in-value packing are
+optimizations deferred to open questions.
+
+### Inheritance
+
+Single-parent nominal inheritance. A child type's field layout prefixes the
+parent's, so a child handle is valid wherever a parent is expected, which is the
+same prefix-layout trick Go uses for embedding. A child's method table begins as
+a copy of the parent's and adds or overrides entries.
+
+### Open and sealed interfaces
+
+A type is open by default: methods may be attached to it after its definition.
+A sealed type refuses further method attachment, raising at definition time.
+Sealing is a flag on the type descriptor checked when a method is attached.
+
+### Dispatch
+
+Because v2 is statically typed, the receiver's type is known at compile time at
+most call sites, so a selector resolves to its method during compilation: the
+compile-time vtable. Where only an interface type is known statically, the call
+falls back to a runtime table keyed by the instance's type identity. This is
+Go's split: a direct call when the concrete type is known, a table lookup
+otherwise.
+
+## Word set: keep, adapt, drop
+
+This is the policy for the current v1 word surface under v2's type rules.
+
+Kept with row-polymorphic effects:
+
+- Stack shuffles with a fixed, statically known shape: `DUP DROP SWAP OVER ROT
+  -ROT NIP TUCK 2DUP 2DROP`.
+- Return-stack transfer `>R R> R@`, typed so the moved item's type is tracked
+  across the transfer within a definition.
+- Arithmetic and comparison `+ - * / MOD = < > <= >= <>`, overloaded and
+  resolved at compile time. Comparisons produce `Bool`.
+- Typed memory and object words, conversions `>INT >REAL >STR`, string words
+  `STRLEN CONCAT SUBSTR`.
+- Control flow `IF ELSE THEN`, loops, locals, records, quotations, `RECURSE`
+  (with a required effect annotation).
+
+Adapted:
+
+- `PICK` and `ROLL` with a runtime index are untypeable, since the effect
+  depends on a runtime value. v2 keeps them only with a compile-time constant
+  index, or drops them in favor of fixed shuffles.
+- `CATCH` and `THROW` change the stack shape by success or failure and do not
+  have a single effect. v2 reformulates error handling as a typed construct: a
+  protected quotation and a handler quotation with a matching output effect, so
+  both outcomes leave the same stack type. The bare v1 `THROW` and `CATCH` are
+  not carried over unchanged.
+- Numeric literals outside 32 bits are just `Int`; there is no separate Double
+  path.
+- `.` and `.S` print and consume in typed form; a generic stack dump over
+  unknown types is a debugging facility outside the typed core.
+
+Dropped:
+
+- `?DUP` leaves either one or two items. It is the canonical variable-arity
+  word and cannot be typed. It is removed; code that wants it restructures the
+  conditional so both paths have the same shape.
+- Any other word whose consumed or produced count depends on a runtime value.
+
+## Metacompiler
+
+The v1 target metacompiler already carries a compile-time arity and depth
+checker. In v2 the host language itself is typed, so the target can either
+inherit the host's type machinery or remain a smaller typed sublanguage. The
+target is integer-only today, so its type lattice is trivial; unifying the two
+checkers is possible but not required for a first v2.
+
+## Suggested build order
+
+1. The stack-effect algebra and the unifier: element variables, row variables,
+   substitution, composition. No language yet, just the checker over a token
+   stream with a fixed table of core signatures.
+2. Colon definitions with inference, and boundary annotations checked against
+   inferred effects. Recursion with required annotations.
+3. Typed control flow: `IF`/`ELSE`/`THEN` and loops as quotation-typed forms,
+   with the same-effect rule on branches and the neutral-body rule on loops.
+4. Quotations and `EXECUTE` as typed higher-order values.
+5. Numerics: overload resolution and the conversion words.
+6. Records and objects: the value-cell object store, typed fields, single
+   parent inheritance with prefix layout, open and sealed, static dispatch with
+   a runtime fallback for interface-typed values.
+7. The adapted error-handling construct.
+
+Each step is checkable on its own and should carry its own tests, the same way
+v1 features did.
+
+## Open questions
+
+- Implicit `Int` to `Real` widening at well-defined points, versus explicit
+  conversion only. The spec adopts explicit only; widening is a possible later
+  relaxation.
+- Ad-hoc polymorphism beyond fixed overload sets, for example type classes, if
+  more than numeric overloading is wanted.
+- Copy-on-write and small-record-in-value packing, deferred optimizations to
+  the by-reference default.
+- Structural interfaces in the Go sense, satisfied without declaration, versus
+  the nominal single-parent model this spec adopts.
+- Modules beyond what vocabularies already provide.
+- Whether the target metacompiler's checker merges with the host type system or
+  stays separate.
+
+## Status
+
+This closes the research path that began from the tinylang review. The findings
+that were actionable on v1 (compile-time arity checking on the target, the
+prelude, CASE, locals, records, quotations, exposed compile primitives, target
+macros, RECURSE) are implemented. Static typing turned out to be a language
+redefinition rather than a v1 feature, so it lives here as the v2 design and is
+not scheduled work on v1.

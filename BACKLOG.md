@@ -94,8 +94,11 @@ tinylang-shaped part of tfc (small opcode VM, cross-compile, image, TSEE).
 - **Records.** **Done.** STRUCT / FIELD / END-STRUCT: each FIELD is an
   `( addr -- addr+offset )` one-cell accessor and END-STRUCT names a size
   constant for ALLOC. Implemented as Pascal defining words (like
-  VARIABLE/BUFFER:). Fields are integer cells only; sized/typed fields (string
-  or buffer members) would be a follow-up.
+  VARIABLE/BUFFER:). Fields are integer cells only. Sized and typed fields
+  (string, buffer, or nested-record members) turned out to belong with static
+  typing, since a typed field needs a typed storage slot. That line of thought
+  led to the v2 investigation below, so typed fields are specified there, not
+  bolted onto v1's byte-heap records.
 - **Modules.** Essentially already provided by the existing vocabulary words
   (VOCABULARY / ALSO / ONLY / DEFINITIONS / ORDER). Like item #3, this is
   validation rather than new work unless we want module-scoped imports beyond
@@ -108,6 +111,26 @@ tinylang-shaped part of tfc (small opcode VM, cross-compile, image, TSEE).
   records and other defining words move into the prelude instead of Pascal.
   Intricate in a direct-threaded engine; worth it only if we want several more
   defining words.
+
+## Static typing (tfc v2)
+
+Investigated whether tfc's stack could be typed at compile time. The existing
+compile-time stack model (the target metacompiler's TCStack) is arity and
+depth, not type, and it is target-only and integer-only. The host `:` compiler
+has no compile-time stack model at all. So compile-time type based dispatch,
+and static type checking generally, do not exist today in any form.
+
+Conclusion: static typing is not a v1 feature. It is a language redefinition,
+because the proven design (row-polymorphic stack effects, as in Cat, Kitten,
+and Factor's checker) requires parametric signatures for the shuffle words,
+overload resolution for arithmetic, and branch and loop type unification, and
+several current v1 words (?DUP, runtime-index PICK/ROLL, CATCH/THROW) cannot be
+given a single static effect.
+
+Decision: v1 stays dynamic and unchanged. Static typing is designed as a
+separate language, tfc v2, specified in [V2-SPEC.md](V2-SPEC.md). The research
+path that started from the tinylang review is closed; its actionable v1 results
+are the Adopt and Longer term items above.
 
 ### Skip
 
