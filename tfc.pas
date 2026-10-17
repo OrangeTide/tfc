@@ -11,6 +11,7 @@ uses
 
 type
   TForthType = (ftInteger, ftDouble, ftReal, ftString, ftCodeAddr, ftDataAddr);
+  TNumOp = (noAdd, noSub, noMul, noDiv, noMod);
   PShortString = ^ShortString;
 
   (* Typed variant record for stack elements *)
@@ -51,6 +52,7 @@ const
   MAX_ORDER = 16;
   MAX_EDITOR_LINES = 256;
   CATCH_MARKER = $43415443; (* Magic Marker 'CATC' *)
+  NUMERIC_TYPES = [ftInteger, ftDouble, ftReal];
   (* The free-list allocator (ALLOC/FREE) owns the upper half of the heap.
      The bump allocator (HERE/ALLOT/VARIABLE/BUFFER:) owns the lower half. *)
   GC_BASE = HEAP_SIZE div 2;
@@ -508,48 +510,109 @@ begin
   end;
 end;
 
+(* Render any value as text, used by + (concatenation), >STR, . and .S *)
+function ValueToString(const v: TForthValue): ShortString;
+begin
+  case v.VType of
+    ftInteger:  Result := IntToStr(v.IntVal);
+    ftDouble:   Result := IntToStr(v.DIntVal);
+    ftReal:     Result := FloatToStr(v.RealVal);
+    ftString:   if v.StrPtr <> nil then Result := v.StrPtr^ else Result := '';
+    ftDataAddr: Result := '$' + IntToHex(v.DataAddr, 4);
+    ftCodeAddr: Result := '$' + IntToHex(PtruInt(v.CodeAddr), 8);
+  else
+    Result := '';
+  end;
+end;
+
+(* Apply an arithmetic operator to two values, promoting to a common numeric
+   type first.  Raises for non-numeric operands. *)
+function NumericBinary(v1, v2: TForthValue; op: TNumOp; const name: ShortString): TForthValue;
+begin
+  MatchMathTypes(v1, v2);
+  case v1.VType of
+    ftReal:
+      case op of
+        noAdd: Result := MakeReal(v1.RealVal + v2.RealVal);
+        noSub: Result := MakeReal(v1.RealVal - v2.RealVal);
+        noMul: Result := MakeReal(v1.RealVal * v2.RealVal);
+        noDiv: Result := MakeReal(v1.RealVal / v2.RealVal);
+        noMod: raise Exception.Create('MOD requires integer operands');
+      end;
+    ftDouble:
+      case op of
+        noAdd: Result := MakeDouble(v1.DIntVal + v2.DIntVal);
+        noSub: Result := MakeDouble(v1.DIntVal - v2.DIntVal);
+        noMul: Result := MakeDouble(v1.DIntVal * v2.DIntVal);
+        noDiv:
+          begin
+            if v2.DIntVal = 0 then raise Exception.Create('Division by zero');
+            Result := MakeDouble(v1.DIntVal div v2.DIntVal);
+          end;
+        noMod:
+          begin
+            if v2.DIntVal = 0 then raise Exception.Create('Division by zero');
+            Result := MakeDouble(v1.DIntVal mod v2.DIntVal);
+          end;
+      end;
+    ftInteger:
+      case op of
+        noAdd: Result := MakeInt(v1.IntVal + v2.IntVal);
+        noSub: Result := MakeInt(v1.IntVal - v2.IntVal);
+        noMul: Result := MakeInt(v1.IntVal * v2.IntVal);
+        noDiv:
+          begin
+            if v2.IntVal = 0 then raise Exception.Create('Division by zero');
+            Result := MakeInt(v1.IntVal div v2.IntVal);
+          end;
+        noMod:
+          begin
+            if v2.IntVal = 0 then raise Exception.Create('Division by zero');
+            Result := MakeInt(v1.IntVal mod v2.IntVal);
+          end;
+      end;
+  else
+    raise Exception.Create('Incompatible types for ' + name);
+  end;
+end;
+
+(* Three-way numeric comparison: -1, 0, or 1.  Operands must be numeric. *)
+function NumericCompare(v1, v2: TForthValue): Integer;
+begin
+  MatchMathTypes(v1, v2);
+  case v1.VType of
+    ftReal:
+      if v1.RealVal < v2.RealVal then Result := -1
+      else if v1.RealVal > v2.RealVal then Result := 1 else Result := 0;
+    ftDouble:
+      if v1.DIntVal < v2.DIntVal then Result := -1
+      else if v1.DIntVal > v2.DIntVal then Result := 1 else Result := 0;
+  else
+    if v1.IntVal < v2.IntVal then Result := -1
+    else if v1.IntVal > v2.IntVal then Result := 1 else Result := 0;
+  end;
+end;
+
+procedure PushBool(b: Boolean);
+begin
+  if b then PushD(MakeInt(-1)) else PushD(MakeInt(0));
+end;
+
 procedure OpAdd;
 var
   v1, v2: TForthValue;
-  s1, s2: ShortString;
-
-  (* Convert any value to its string form for inline concatenation. *)
-  function ValueToString(const v: TForthValue): ShortString;
-  begin
-    case v.VType of
-      ftInteger:  Result := IntToStr(v.IntVal);
-      ftDouble:   Result := IntToStr(v.DIntVal);
-      ftReal:     Result := FloatToStr(v.RealVal);
-      ftString:   if v.StrPtr <> nil then Result := v.StrPtr^ else Result := '';
-      ftDataAddr: Result := '$' + IntToHex(v.DataAddr, 4);
-      ftCodeAddr: Result := '$' + IntToHex(PtruInt(v.CodeAddr), 8);
-    else
-      Result := '';
-    end;
-  end;
-
 begin
   v2 := PopD; v1 := PopD;
 
   (* If either operand is a string, + concatenates. *)
   if (v1.VType = ftString) or (v2.VType = ftString) then
   begin
-    s1 := ValueToString(v1);
-    s2 := ValueToString(v2);
+    PushD(MakeString(ValueToString(v1) + ValueToString(v2)));
     FreeValue(v1); FreeValue(v2);
-    PushD(MakeString(s1 + s2));
     Exit;
   end;
 
-  MatchMathTypes(v1, v2);
-  if v1.VType = ftReal then PushD(MakeReal(v1.RealVal + v2.RealVal))
-  else if v1.VType = ftDouble then PushD(MakeDouble(v1.DIntVal + v2.DIntVal))
-  else if v1.VType = ftInteger then PushD(MakeInt(v1.IntVal + v2.IntVal))
-  else
-  begin
-    FreeValue(v1); FreeValue(v2);
-    raise Exception.Create('Incompatible types for +');
-  end;
+  PushD(NumericBinary(v1, v2, noAdd, '+'));
 end;
 
 procedure OpSub;
@@ -557,11 +620,7 @@ var
   v1, v2: TForthValue;
 begin
   v2 := PopD; v1 := PopD;
-  MatchMathTypes(v1, v2);
-  if v1.VType = ftReal then PushD(MakeReal(v1.RealVal - v2.RealVal))
-  else if v1.VType = ftDouble then PushD(MakeDouble(v1.DIntVal - v2.DIntVal))
-  else if v1.VType = ftInteger then PushD(MakeInt(v1.IntVal - v2.IntVal))
-  else raise Exception.Create('Incompatible types for -');
+  PushD(NumericBinary(v1, v2, noSub, '-'));
 end;
 
 procedure OpMul;
@@ -569,11 +628,7 @@ var
   v1, v2: TForthValue;
 begin
   v2 := PopD; v1 := PopD;
-  MatchMathTypes(v1, v2);
-  if v1.VType = ftReal then PushD(MakeReal(v1.RealVal * v2.RealVal))
-  else if v1.VType = ftDouble then PushD(MakeDouble(v1.DIntVal * v2.DIntVal))
-  else if v1.VType = ftInteger then PushD(MakeInt(v1.IntVal * v2.IntVal))
-  else raise Exception.Create('Incompatible types for *');
+  PushD(NumericBinary(v1, v2, noMul, '*'));
 end;
 
 procedure OpDiv;
@@ -581,19 +636,7 @@ var
   v1, v2: TForthValue;
 begin
   v2 := PopD; v1 := PopD;
-  MatchMathTypes(v1, v2);
-  if v1.VType = ftReal then PushD(MakeReal(v1.RealVal / v2.RealVal))
-  else if v1.VType = ftDouble then
-  begin
-    if v2.DIntVal = 0 then raise Exception.Create('Division by zero');
-    PushD(MakeDouble(v1.DIntVal div v2.DIntVal));
-  end
-  else if v1.VType = ftInteger then
-  begin
-    if v2.IntVal = 0 then raise Exception.Create('Division by zero');
-    PushD(MakeInt(v1.IntVal div v2.IntVal));
-  end
-  else raise Exception.Create('Incompatible types for /');
+  PushD(NumericBinary(v1, v2, noDiv, '/'));
 end;
 
 procedure OpMod;
@@ -601,10 +644,7 @@ var
   v1, v2: TForthValue;
 begin
   v2 := PopD; v1 := PopD;
-  MatchMathTypes(v1, v2);
-  if (v1.VType = ftInteger) and (v2.VType = ftInteger) then PushD(MakeInt(v1.IntVal mod v2.IntVal))
-  else if (v1.VType = ftDouble) and (v2.VType = ftDouble) then PushD(MakeDouble(v1.DIntVal mod v2.DIntVal))
-  else raise Exception.Create('MOD requires integer operands');
+  PushD(NumericBinary(v1, v2, noMod, 'MOD'));
 end;
 
 procedure OpEqual;
@@ -613,44 +653,38 @@ var
   eq: Boolean;
 begin
   v2 := PopD; v1 := PopD;
-  MatchMathTypes(v1, v2);
-  eq := False;
-  if v1.VType = ftReal then eq := (v1.RealVal = v2.RealVal)
-  else if v1.VType = ftDouble then eq := (v1.DIntVal = v2.DIntVal)
-  else if v1.VType = ftInteger then eq := (v1.IntVal = v2.IntVal)
-  else if (v1.VType = ftString) and (v2.VType = ftString) then eq := (v1.StrPtr^ = v2.StrPtr^);
+  if (v1.VType = ftString) and (v2.VType = ftString) then
+    eq := (v1.StrPtr^ = v2.StrPtr^)
+  else if (v1.VType in NUMERIC_TYPES) and (v2.VType in NUMERIC_TYPES) then
+    eq := (NumericCompare(v1, v2) = 0)
+  else
+    eq := False;
   FreeValue(v1); FreeValue(v2);
-  if eq then PushD(MakeInt(-1)) else PushD(MakeInt(0));
+  PushBool(eq);
 end;
 
 procedure OpLessThan;
 var
   v1, v2: TForthValue;
-  lt: Boolean;
 begin
   v2 := PopD; v1 := PopD;
-  MatchMathTypes(v1, v2);
-  lt := False;
-  if v1.VType = ftReal then lt := (v1.RealVal < v2.RealVal)
-  else if v1.VType = ftDouble then lt := (v1.DIntVal < v2.DIntVal)
-  else if v1.VType = ftInteger then lt := (v1.IntVal < v2.IntVal);
+  if (v1.VType in NUMERIC_TYPES) and (v2.VType in NUMERIC_TYPES) then
+    PushBool(NumericCompare(v1, v2) < 0)
+  else
+    PushBool(False);
   FreeValue(v1); FreeValue(v2);
-  if lt then PushD(MakeInt(-1)) else PushD(MakeInt(0));
 end;
 
 procedure OpGreaterThan;
 var
   v1, v2: TForthValue;
-  gt: Boolean;
 begin
   v2 := PopD; v1 := PopD;
-  MatchMathTypes(v1, v2);
-  gt := False;
-  if v1.VType = ftReal then gt := (v1.RealVal > v2.RealVal)
-  else if v1.VType = ftDouble then gt := (v1.DIntVal > v2.DIntVal)
-  else if v1.VType = ftInteger then gt := (v1.IntVal > v2.IntVal);
+  if (v1.VType in NUMERIC_TYPES) and (v2.VType in NUMERIC_TYPES) then
+    PushBool(NumericCompare(v1, v2) > 0)
+  else
+    PushBool(False);
   FreeValue(v1); FreeValue(v2);
-  if gt then PushD(MakeInt(-1)) else PushD(MakeInt(0));
 end;
 
 (* --- Advanced Math Primitives --- *)

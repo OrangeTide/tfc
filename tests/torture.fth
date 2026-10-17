@@ -35,6 +35,8 @@
 "gt" . 5 3 > -1 ?=
 "eq" . 4 4 = -1 ?=
 "neq" . 4 5 = 0 ?=
+"eq-incompat" . 5 "x" = 0 ?=
+"mod-dbl" . 17 5000000000 MOD 17 ?=
 
 \ --- Stack shuffling ---
 "dup" . 5 DUP + 10 ?=
