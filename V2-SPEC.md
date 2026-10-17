@@ -155,14 +155,68 @@ any type including a string or another object.
   and the total slot count.
 - An instance is a value carrying its type identity and a handle into the
   object store. It is first class on the stack.
-- Field accessors are typed: reading a field of type `T` has effect
-  `( R Self -- R T )`, writing it has effect `( R T Self -- R )`.
 
 Default value semantics are by reference with explicit lifetime: a handle is
 copied by `DUP` (an alias), and freed explicitly, consistent with v1's
 `ALLOC` and `FREE`. A `COPY` word performs a deep value copy when value
 semantics are wanted. Copy-on-write and small-record-in-value packing are
 optimizations deferred to open questions.
+
+### Dispatch and the selector convention
+
+Dispatch is single receiver: a method is a generic word that resolves on the
+type of the top-of-stack object. Arguments sit below the receiver, so a call
+reads `args ... obj .selector`. By convention a selector word is named with a
+leading dot (`.area`, `.move`), which both marks it as a method at the call
+site and keeps it clear of ordinary words. The dot is part of the name, not
+special syntax.
+
+Because v2 is statically typed, the receiver's type is known at compile time at
+most call sites, so a selector resolves to its method during compilation: the
+compile-time vtable. Where only a parent type is known statically, the call
+falls back to a runtime table keyed by the instance's type identity. This is
+Go's split: a direct call when the concrete type is known, a table lookup
+otherwise. (v1, being dynamic, implements only the runtime-table half; v2 adds
+the static resolution on top of the same tables.)
+
+### Fields are methods
+
+A field does not get a bespoke accessor. Each field declaration generates two
+generic methods that dispatch like any other: a getter `.name` with effect
+`( R Self -- R T )` and a setter `.name!` with effect `( R T Self -- R )`.
+Fields and methods therefore share one mechanism, same-named fields on
+different types coexist, and inheritance and override apply to field access the
+same way they apply to methods.
+
+### Defining types and methods
+
+A type is defined with its fields, optionally extending a single parent:
+
+```
+OBJECT POINT
+  Int FIELD .X
+  Int FIELD .Y
+END-OBJECT
+```
+
+Methods are attached with a standalone defining word, which also serves later
+open extension and override:
+
+```
+M: POINT .area   .X .Y * ;          \ attach .area to POINT
+M: CIRCLE .area  .R .R * 3 * ;       \ override on a derived type
+```
+
+`M:` on a type whose parent already has that selector overrides it for the
+derived type. `SEALED POINT` marks a type closed, after which `M:` on it
+raises.
+
+### Construction
+
+`POINT NEW` allocates a zeroed instance and leaves it on the stack. If the type
+defines an `.init` method, `NEW` runs it with effect `( args ... obj -- obj )`,
+so a constructor can take arguments from below the new object and establish
+invariants. With no `.init`, `NEW` just returns the zeroed instance.
 
 ### Inheritance
 
@@ -171,20 +225,14 @@ parent's, so a child handle is valid wherever a parent is expected, which is the
 same prefix-layout trick Go uses for embedding. A child's method table begins as
 a copy of the parent's and adds or overrides entries.
 
-### Open and sealed interfaces
+### Open and sealed
 
-A type is open by default: methods may be attached to it after its definition.
-A sealed type refuses further method attachment, raising at definition time.
-Sealing is a flag on the type descriptor checked when a method is attached.
-
-### Dispatch
-
-Because v2 is statically typed, the receiver's type is known at compile time at
-most call sites, so a selector resolves to its method during compilation: the
-compile-time vtable. Where only an interface type is known statically, the call
-falls back to a runtime table keyed by the instance's type identity. This is
-Go's split: a direct call when the concrete type is known, a table lookup
-otherwise.
+A type is open by default: methods may be attached with `M:` after its
+definition. A sealed type refuses further attachment, raising at definition
+time. Sealing is a flag on the type descriptor checked by `M:`. There are no
+separate named interface types; a type's own (growable or sealed) method set is
+its interface, and uniform treatment of several types is through a shared
+parent.
 
 ## Word set: keep, adapt, drop
 
@@ -244,9 +292,10 @@ checkers is possible but not required for a first v2.
    with the same-effect rule on branches and the neutral-body rule on loops.
 4. Quotations and `EXECUTE` as typed higher-order values.
 5. Numerics: overload resolution and the conversion words.
-6. Records and objects: the value-cell object store, typed fields, single
-   parent inheritance with prefix layout, open and sealed, static dispatch with
-   a runtime fallback for interface-typed values.
+6. Records and objects: the value-cell object store, fields as generic
+   getter/setter methods, single parent inheritance with prefix layout, `M:`
+   attachment, `NEW` with optional `.init`, open and sealed, static dispatch
+   with a runtime fallback for parent-typed receivers.
 7. The adapted error-handling construct.
 
 Each step is checkable on its own and should carry its own tests, the same way
@@ -261,8 +310,10 @@ v1 features did.
   more than numeric overloading is wanted.
 - Copy-on-write and small-record-in-value packing, deferred optimizations to
   the by-reference default.
-- Structural interfaces in the Go sense, satisfied without declaration, versus
-  the nominal single-parent model this spec adopts.
+- Decided: no separate named interface types. A type's open or sealed method
+  set is its interface, and polymorphism over several types is through a shared
+  parent (single-parent nominal inheritance). Structural interfaces in the Go
+  sense were considered and dropped as more machinery than the model needs.
 - Modules beyond what vocabularies already provide.
 - Whether the target metacompiler's checker merges with the host type system or
   stays separate.
