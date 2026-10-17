@@ -126,6 +126,12 @@ CLEAR
 "1 +" APPEND
 1 "100" INSERT-LINE
 "editor-insert" . RUN 101 ?=
+CLEAR
+"7 7 *" APPEND
+"tests/torture.tmp" SAVE-BUF
+CLEAR
+"tests/torture.tmp" LOAD-BUF
+"save-load" . RUN 49 ?=
 
 "TORTURE-COMPLETE" .
 .S

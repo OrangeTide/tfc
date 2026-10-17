@@ -1689,6 +1689,86 @@ begin
   WriteLn('--- Execution Complete ---');
 end;
 
+procedure OpEditSave; (* SAVE-BUF ( filename-str -- ) or SAVE-BUF <name> *)
+var
+  v: TForthValue;
+  FileName: ShortString;
+  F: TextFile;
+  i: Integer;
+begin
+  if (DSP > 0) and (DStack[DSP].VType = ftString) then
+  begin
+    v := PopD;
+    if v.StrPtr <> nil then FileName := v.StrPtr^ else FileName := '';
+    FreeValue(v);
+  end
+  else
+    FileName := NextRawToken;
+
+  if Trim(FileName) = '' then
+    raise Exception.Create('SAVE-BUF requires a filename');
+
+  AssignFile(F, FileName);
+  {$I-} Rewrite(F); {$I+}
+  if IOResult <> 0 then
+    raise Exception.Create('Failed to create file: ' + FileName);
+
+  try
+    for i := 1 to EdBuffer.LineCount do
+      WriteLn(F, EdBuffer.Lines[i]);
+  finally
+    CloseFile(F);
+  end;
+
+  WriteLn('Saved ', EdBuffer.LineCount, ' line(s) to "', FileName, '".');
+end;
+
+procedure OpEditLoad; (* LOAD-BUF ( filename-str -- ) or LOAD-BUF <name> *)
+var
+  v: TForthValue;
+  FileName: ShortString;
+  F: TextFile;
+  LineStr: String;
+  i: Integer;
+begin
+  if (DSP > 0) and (DStack[DSP].VType = ftString) then
+  begin
+    v := PopD;
+    if v.StrPtr <> nil then FileName := v.StrPtr^ else FileName := '';
+    FreeValue(v);
+  end
+  else
+    FileName := NextRawToken;
+
+  if Trim(FileName) = '' then
+    raise Exception.Create('LOAD-BUF requires a filename');
+
+  if not FileExists(FileName) then
+    raise Exception.Create('File not found: ' + FileName);
+
+  AssignFile(F, FileName);
+  {$I-} Reset(F); {$I+}
+  if IOResult <> 0 then
+    raise Exception.Create('Failed to open file: ' + FileName);
+
+  for i := 1 to MAX_EDITOR_LINES do
+    EdBuffer.Lines[i] := '';
+  EdBuffer.LineCount := 0;
+
+  try
+    while not Eof(F) and (EdBuffer.LineCount < MAX_EDITOR_LINES) do
+    begin
+      ReadLn(F, LineStr);
+      Inc(EdBuffer.LineCount);
+      EdBuffer.Lines[EdBuffer.LineCount] := LineStr;
+    end;
+  finally
+    CloseFile(F);
+  end;
+
+  WriteLn('Loaded ', EdBuffer.LineCount, ' line(s) from "', FileName, '".');
+end;
+
 procedure OpEditMode; (* EDIT ( -- )  interactive multi-line entry *)
 var
   LineInput: String;
@@ -1840,6 +1920,8 @@ begin
   AddWord('DELETE-LINE', @OpEditDelete);
   AddWord('INSERT-LINE', @OpEditInsert);
   AddWord('RUN', @OpEditRun);
+  AddWord('SAVE-BUF', @OpEditSave);
+  AddWord('LOAD-BUF', @OpEditLoad);
 end;
 
 (* --- Token Processing & Parser --- *)

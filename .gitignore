@@ -1,2 +1,3 @@
 /tfc
 /tfc.o
+tests/*.tmp
