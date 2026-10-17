@@ -2776,9 +2776,9 @@ begin
 end;
 
 (* The target virtual machine: a token-threaded interpreter over TargetHeap. *)
-procedure ExecuteTargetWord(StartAddr: Integer);
+procedure ExecuteTargetWord(StartAddr, ArgCount: Integer);
 var
-  IP, Op, Steps: Integer;
+  IP, Op, Steps, base: Integer;
   DS: array[1..TARGET_STACK] of Integer;
   DSPt: Integer;
   CS: array[1..TARGET_STACK] of Integer;
@@ -2804,9 +2804,13 @@ begin
   DSPt := 0; CSPt := 0; LSPt := 0; Steps := 0;
   FillChar(CS, SizeOf(CS), 0);
 
-  (* Seed the target stack from the host data stack (integers only). *)
-  if DSP > TARGET_STACK then raise Exception.Create('Too many target arguments');
-  for IP := 1 to DSP do
+  (* Seed the target stack from the top ArgCount host values (integers only),
+     leaving anything deeper on the host stack untouched. *)
+  if (ArgCount < 0) or (ArgCount > DSP) then
+    raise Exception.Create('RUN-TARGET: not enough arguments on the stack');
+  if ArgCount > TARGET_STACK then raise Exception.Create('Too many target arguments');
+  base := DSP - ArgCount;
+  for IP := base + 1 to DSP do
   begin
     case DStack[IP].VType of
       ftInteger: DPush(DStack[IP].IntVal);
@@ -2815,7 +2819,7 @@ begin
       raise Exception.Create('RUN-TARGET: integer arguments only');
     end;
   end;
-  DSP := 0;
+  DSP := base;
 
   IP := StartAddr;
   Running := True;
@@ -2906,19 +2910,27 @@ begin
     PushD(MakeInt(DS[IP]));
 end;
 
-procedure OpRunTarget; (* RUN-TARGET ( args... target-xt -- results... ) *)
+procedure OpRunTarget; (* RUN-TARGET ( args... n target-xt -- results... ) *)
 var
-  v: TForthValue;
-  addr: Integer;
+  vXt, vN: TForthValue;
+  addr, n: Integer;
 begin
-  v := PopD;
-  if (v.VType <> ftDataAddr) and (v.VType <> ftInteger) then
+  vXt := PopD;
+  if (vXt.VType <> ftDataAddr) and (vXt.VType <> ftInteger) then
   begin
-    FreeValue(v);
+    FreeValue(vXt);
     raise Exception.Create('RUN-TARGET requires a target execution token');
   end;
-  if v.VType = ftDataAddr then addr := v.DataAddr else addr := v.IntVal;
-  ExecuteTargetWord(addr);
+  if vXt.VType = ftDataAddr then addr := vXt.DataAddr else addr := vXt.IntVal;
+
+  vN := PopD;
+  if vN.VType <> ftInteger then
+  begin
+    FreeValue(vN);
+    raise Exception.Create('RUN-TARGET requires an argument count');
+  end;
+  n := vN.IntVal;
+  ExecuteTargetWord(addr, n);
 end;
 
 procedure OpTargetWords; (* TWORDS ( -- ) list the target dictionary *)
