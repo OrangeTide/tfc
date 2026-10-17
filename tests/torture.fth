@@ -219,6 +219,10 @@ T: LOADIT V @ T;
 7 TCONSTANT SEVEN
 T: USESEVEN SEVEN SEVEN + T;
 "mc-const" . 0 T' USESEVEN RUN-TARGET 14 ?=
+
+\ Recursion: a target word may call itself (its header exists before its body).
+T: FACT DUP 1 > TIF DUP 1 - FACT * TTHEN T;
+"mc-recurse" . 5 1 T' FACT RUN-TARGET 120 ?=
 "mc-comma" . THERE >INT 42 T, THERE >INT SWAP - 4 ?=
 TWORDS
 0 64 .THEAP
