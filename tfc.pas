@@ -474,40 +474,46 @@ end;
 
 (* --- Implicit Type Conversion & Math --- *)
 
+(* Promote the lower-ranked of two numeric operands so both share a type.
+   Rank order is Integer < Double < Real.  Non-numeric operands are left
+   untouched, so the caller can reject them. *)
 procedure MatchMathTypes(var v1, v2: TForthValue);
-begin
-  (* Integer + Double -> Double *)
-  if (v1.VType = ftDouble) and (v2.VType = ftInteger) then
+
+  function Rank(t: TForthType): Integer;
   begin
-    v2.DIntVal := v2.IntVal;
-    v2.VType := ftDouble;
-  end
-  else if (v1.VType = ftInteger) and (v2.VType = ftDouble) then
-  begin
-    v1.DIntVal := v1.IntVal;
-    v1.VType := ftDouble;
-  end
-  (* Integer or Double + Real -> Real *)
-  else if (v1.VType = ftReal) and (v2.VType = ftInteger) then
-  begin
-    v2.RealVal := v2.IntVal;
-    v2.VType := ftReal;
-  end
-  else if (v1.VType = ftInteger) and (v2.VType = ftReal) then
-  begin
-    v1.RealVal := v1.IntVal;
-    v1.VType := ftReal;
-  end
-  else if (v1.VType = ftReal) and (v2.VType = ftDouble) then
-  begin
-    v2.RealVal := v2.DIntVal;
-    v2.VType := ftReal;
-  end
-  else if (v1.VType = ftDouble) and (v2.VType = ftReal) then
-  begin
-    v1.RealVal := v1.DIntVal;
-    v1.VType := ftReal;
+    case t of
+      ftInteger: Result := 0;
+      ftDouble:  Result := 1;
+      ftReal:    Result := 2;
+    else
+      Result := -1;
+    end;
   end;
+
+  procedure PromoteTo(var v: TForthValue; target: TForthType);
+  begin
+    if v.VType = target then Exit;
+    if target = ftDouble then
+    begin
+      v.DIntVal := v.IntVal;      (* only reached from ftInteger *)
+      v.VType := ftDouble;
+    end
+    else  (* target = ftReal, from ftInteger or ftDouble *)
+    begin
+      if v.VType = ftInteger then v.RealVal := v.IntVal
+      else v.RealVal := v.DIntVal;
+      v.VType := ftReal;
+    end;
+  end;
+
+var
+  r1, r2: Integer;
+begin
+  r1 := Rank(v1.VType);
+  r2 := Rank(v2.VType);
+  if (r1 < 0) or (r2 < 0) then Exit;
+  if r1 < r2 then PromoteTo(v1, v2.VType)
+  else if r2 < r1 then PromoteTo(v2, v1.VType);
 end;
 
 (* Render any value as text, used by + (concatenation), >STR, . and .S *)
