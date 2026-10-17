@@ -10,13 +10,14 @@ uses
   SysUtils, Math;
 
 type
-  TForthType = (ftInteger, ftReal, ftString, ftCodeAddr, ftDataAddr);
+  TForthType = (ftInteger, ftDouble, ftReal, ftString, ftCodeAddr, ftDataAddr);
   PShortString = ^ShortString;
 
   (* Typed variant record for stack elements *)
   TForthValue = record
     case VType: TForthType of
       ftInteger:  (IntVal: Integer);
+      ftDouble:   (DIntVal: Int64);    (* double-cell integer *)
       ftReal:     (RealVal: Real);
       ftString:   (StrPtr: PShortString);
       ftCodeAddr: (CodeAddr: Pointer);
@@ -131,6 +132,12 @@ function MakeReal(val: Real): TForthValue;
 begin
   Result.VType := ftReal;
   Result.RealVal := val;
+end;
+
+function MakeDouble(val: Int64): TForthValue;
+begin
+  Result.VType := ftDouble;
+  Result.DIntVal := val;
 end;
 
 function MakeString(const s: ShortString): TForthValue;
@@ -311,6 +318,7 @@ begin
   IsFalse := False;
   case v.VType of
     ftInteger: IsFalse := (v.IntVal = 0);
+    ftDouble:  IsFalse := (v.DIntVal = 0);
     ftReal:    IsFalse := (v.RealVal = 0.0);
     ftString:  IsFalse := (v.StrPtr = nil) or (v.StrPtr^ = '');
     ftCodeAddr:IsFalse := (v.CodeAddr = nil);
@@ -369,7 +377,19 @@ end;
 
 procedure MatchMathTypes(var v1, v2: TForthValue);
 begin
-  if (v1.VType = ftReal) and (v2.VType = ftInteger) then
+  (* Integer + Double -> Double *)
+  if (v1.VType = ftDouble) and (v2.VType = ftInteger) then
+  begin
+    v2.DIntVal := v2.IntVal;
+    v2.VType := ftDouble;
+  end
+  else if (v1.VType = ftInteger) and (v2.VType = ftDouble) then
+  begin
+    v1.DIntVal := v1.IntVal;
+    v1.VType := ftDouble;
+  end
+  (* Integer or Double + Real -> Real *)
+  else if (v1.VType = ftReal) and (v2.VType = ftInteger) then
   begin
     v2.RealVal := v2.IntVal;
     v2.VType := ftReal;
@@ -377,6 +397,16 @@ begin
   else if (v1.VType = ftInteger) and (v2.VType = ftReal) then
   begin
     v1.RealVal := v1.IntVal;
+    v1.VType := ftReal;
+  end
+  else if (v1.VType = ftReal) and (v2.VType = ftDouble) then
+  begin
+    v2.RealVal := v2.DIntVal;
+    v2.VType := ftReal;
+  end
+  else if (v1.VType = ftDouble) and (v2.VType = ftReal) then
+  begin
+    v1.RealVal := v1.DIntVal;
     v1.VType := ftReal;
   end;
 end;
@@ -388,6 +418,7 @@ begin
   v2 := PopD; v1 := PopD;
   MatchMathTypes(v1, v2);
   if v1.VType = ftReal then PushD(MakeReal(v1.RealVal + v2.RealVal))
+  else if v1.VType = ftDouble then PushD(MakeDouble(v1.DIntVal + v2.DIntVal))
   else if v1.VType = ftInteger then PushD(MakeInt(v1.IntVal + v2.IntVal))
   else raise Exception.Create('Incompatible types for +');
 end;
@@ -399,6 +430,7 @@ begin
   v2 := PopD; v1 := PopD;
   MatchMathTypes(v1, v2);
   if v1.VType = ftReal then PushD(MakeReal(v1.RealVal - v2.RealVal))
+  else if v1.VType = ftDouble then PushD(MakeDouble(v1.DIntVal - v2.DIntVal))
   else if v1.VType = ftInteger then PushD(MakeInt(v1.IntVal - v2.IntVal))
   else raise Exception.Create('Incompatible types for -');
 end;
@@ -410,6 +442,7 @@ begin
   v2 := PopD; v1 := PopD;
   MatchMathTypes(v1, v2);
   if v1.VType = ftReal then PushD(MakeReal(v1.RealVal * v2.RealVal))
+  else if v1.VType = ftDouble then PushD(MakeDouble(v1.DIntVal * v2.DIntVal))
   else if v1.VType = ftInteger then PushD(MakeInt(v1.IntVal * v2.IntVal))
   else raise Exception.Create('Incompatible types for *');
 end;
@@ -421,6 +454,11 @@ begin
   v2 := PopD; v1 := PopD;
   MatchMathTypes(v1, v2);
   if v1.VType = ftReal then PushD(MakeReal(v1.RealVal / v2.RealVal))
+  else if v1.VType = ftDouble then
+  begin
+    if v2.DIntVal = 0 then raise Exception.Create('Division by zero');
+    PushD(MakeDouble(v1.DIntVal div v2.DIntVal));
+  end
   else if v1.VType = ftInteger then
   begin
     if v2.IntVal = 0 then raise Exception.Create('Division by zero');
@@ -434,7 +472,9 @@ var
   v1, v2: TForthValue;
 begin
   v2 := PopD; v1 := PopD;
+  MatchMathTypes(v1, v2);
   if (v1.VType = ftInteger) and (v2.VType = ftInteger) then PushD(MakeInt(v1.IntVal mod v2.IntVal))
+  else if (v1.VType = ftDouble) and (v2.VType = ftDouble) then PushD(MakeDouble(v1.DIntVal mod v2.DIntVal))
   else raise Exception.Create('MOD requires integer operands');
 end;
 
@@ -447,6 +487,7 @@ begin
   MatchMathTypes(v1, v2);
   eq := False;
   if v1.VType = ftReal then eq := (v1.RealVal = v2.RealVal)
+  else if v1.VType = ftDouble then eq := (v1.DIntVal = v2.DIntVal)
   else if v1.VType = ftInteger then eq := (v1.IntVal = v2.IntVal)
   else if (v1.VType = ftString) and (v2.VType = ftString) then eq := (v1.StrPtr^ = v2.StrPtr^);
   FreeValue(v1); FreeValue(v2);
@@ -462,6 +503,7 @@ begin
   MatchMathTypes(v1, v2);
   lt := False;
   if v1.VType = ftReal then lt := (v1.RealVal < v2.RealVal)
+  else if v1.VType = ftDouble then lt := (v1.DIntVal < v2.DIntVal)
   else if v1.VType = ftInteger then lt := (v1.IntVal < v2.IntVal);
   FreeValue(v1); FreeValue(v2);
   if lt then PushD(MakeInt(-1)) else PushD(MakeInt(0));
@@ -476,6 +518,7 @@ begin
   MatchMathTypes(v1, v2);
   gt := False;
   if v1.VType = ftReal then gt := (v1.RealVal > v2.RealVal)
+  else if v1.VType = ftDouble then gt := (v1.DIntVal > v2.DIntVal)
   else if v1.VType = ftInteger then gt := (v1.IntVal > v2.IntVal);
   FreeValue(v1); FreeValue(v2);
   if gt then PushD(MakeInt(-1)) else PushD(MakeInt(0));
@@ -626,6 +669,7 @@ begin
   v := PopD; res := 0;
   case v.VType of
     ftInteger: res := v.IntVal;
+    ftDouble:  res := Integer(v.DIntVal);
     ftReal:    res := Trunc(v.RealVal);
     ftString:  if v.StrPtr <> nil then res := StrToIntDef(v.StrPtr^, 0);
     ftCodeAddr:res := PtruInt(v.CodeAddr);
@@ -643,6 +687,7 @@ begin
   v := PopD; res := 0.0;
   case v.VType of
     ftInteger: res := v.IntVal;
+    ftDouble:  res := v.DIntVal;
     ftReal:    res := v.RealVal;
     ftString:  if v.StrPtr <> nil then res := StrToFloatDef(v.StrPtr^, 0.0);
   end;
@@ -658,6 +703,7 @@ begin
   v := PopD; res := '';
   case v.VType of
     ftInteger: res := IntToStr(v.IntVal);
+    ftDouble:  res := IntToStr(v.DIntVal);
     ftReal:    res := FloatToStr(v.RealVal);
     ftString:  if v.StrPtr <> nil then res := v.StrPtr^;
     ftDataAddr:res := '$' + IntToHex(v.DataAddr, 4);
@@ -713,6 +759,7 @@ begin
   v := PopD;
   case v.VType of
     ftInteger: Write(v.IntVal, ' ');
+    ftDouble:  Write(v.DIntVal, ' ');
     ftReal:    Write(v.RealVal:0:4, ' ');
     ftString:  begin if v.StrPtr <> nil then Write(v.StrPtr^); Write(' '); end;
     ftCodeAddr:Write('<code:', PtruInt(v.CodeAddr), '> ');
@@ -735,6 +782,7 @@ begin
   begin
     case DStack[i].VType of
       ftInteger: Write(DStack[i].IntVal, ' ');
+      ftDouble:  Write(DStack[i].DIntVal, ' ');
       ftReal:    Write(DStack[i].RealVal:0:2, ' ');
       ftString:  Write('"', DStack[i].StrPtr^, '" ');
       ftCodeAddr:Write('<C:', PtruInt(DStack[i].CodeAddr), '> ');
@@ -1392,7 +1440,7 @@ end;
 procedure ProcessToken(Token: ShortString);
 var
   w: PWord;
-  iVal: Integer;
+  dVal: Int64;
   rVal: Real;
   ValPtr: PForthValue;
   SingleCode: array[0..1] of PWord;
@@ -1444,10 +1492,14 @@ begin
       CompileBuffer[CompilePtr] := PWord(ValPtr); Inc(CompilePtr);
     end;
   end
-  else if TryStrToInt(Token, iVal) then
+  else if TryStrToInt64(Token, dVal) then
   begin
     New(ValPtr);
-    ValPtr^ := MakeInt(iVal);
+    (* Literals outside 32-bit integer range become double-cell integers. *)
+    if (dVal > High(Integer)) or (dVal < Low(Integer)) then
+      ValPtr^ := MakeDouble(dVal)
+    else
+      ValPtr^ := MakeInt(Integer(dVal));
     if State = 0 then PushD(ValPtr^)
     else
     begin

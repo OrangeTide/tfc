@@ -20,6 +20,13 @@
 "mix-mul" . 5 2.0 * 10.0 ?=
 "mix-add" . 1.5 2 + 3.5 ?=
 
+\ --- Double-cell integers (literals beyond 32-bit become ftDouble) ---
+"dbl-add" . 5000000000 5000000000 + 10000000000 ?=
+"dbl-mul" . 3000000000 2 * 6000000000 ?=
+"dbl-sub" . 10000000000 4000000000 - 6000000000 ?=
+"dbl-str" . 5000000000 >STR "5000000000" ?=
+"dbl-cmp" . 5000000000 4000000000 > -1 ?=
+
 \ --- Comparisons ---
 "lt" . 3 5 < -1 ?=
 "gt" . 5 3 > -1 ?=
