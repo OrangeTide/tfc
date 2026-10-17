@@ -121,6 +121,14 @@ VARIABLE COUNTER
 "alloc" . 16 ALLOC DUP 1234 SWAP ! DUP @ 1234 ?= FREE
 .HEAPMAP
 
+\ --- 64x16 block editor (non-interactive words) ---
+"tests/torture.blk" BLOCK-FILE
+1 LIST-BLOCK
+1 SAVE-BLOCK
+1 LOAD-BLOCK
+1 EVAL-BLOCK
+"blockedit" . 1 1 ?=
+
 \ --- Stack inspector (non-destructive) ---
 "inspect" . 1 2 3 .TYPES + + 6 ?=
 "rinspect" . 5 >R .RTYPES R> 5 ?=

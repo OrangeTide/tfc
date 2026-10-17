@@ -54,6 +54,10 @@ const
   (* The free-list allocator (ALLOC/FREE) owns the upper half of the heap.
      The bump allocator (HERE/ALLOT/VARIABLE/BUFFER:) owns the lower half. *)
   GC_BASE = HEAP_SIZE div 2;
+  (* Classic 64x16 Forth screen block. *)
+  BLOCK_COLS = 64;
+  BLOCK_ROWS = 16;
+  BLOCK_SIZE = BLOCK_COLS * BLOCK_ROWS; (* 1024 bytes per block *)
 
 type
   (* Line buffer used by the built-in text editor. *)
@@ -72,6 +76,9 @@ type
     ElemType: TForthType;  (* element type stored *)
     Prev: PHeapSymbol;     (* linked list chain *)
   end;
+
+  (* In-memory image of one 64x16 Forth screen block. *)
+  TBlockData = array[0..BLOCK_SIZE - 1] of Char;
 
   (* Block header for the free-list allocator. *)
   PBlockHeader = ^TBlockHeader;
@@ -111,6 +118,11 @@ var
 
   (* Chain of named heap allocations, most recent first *)
   HeapSymbols: PHeapSymbol = nil;
+
+  (* Current screen block editor state *)
+  CurrentBlockData: TBlockData;
+  CurrentBlockNum: Integer = 1;
+  BlockFileName: ShortString = 'FORTH.BLK';
 
   (* Compiler State *)
   State: Integer = 0; (* 0 = Interpret, 1 = Compile *)
@@ -2154,6 +2166,239 @@ begin
   WriteLn('================================');
 end;
 
+(* --- 64x16 Block Editor --- *)
+
+function BlockOffset(Row, Col: Integer): Integer;
+begin
+  Result := (Row * BLOCK_COLS) + Col;
+end;
+
+function GetBlockLine(Row: Integer): ShortString;
+var
+  c: Integer;
+  S: ShortString;
+begin
+  S := '';
+  for c := 0 to BLOCK_COLS - 1 do
+    S := S + CurrentBlockData[BlockOffset(Row, c)];
+  Result := S;
+end;
+
+procedure SetBlockLine(Row: Integer; const S: ShortString);
+var
+  c, Len: Integer;
+begin
+  Len := Length(S);
+  for c := 0 to BLOCK_COLS - 1 do
+  begin
+    if c < Len then
+      CurrentBlockData[BlockOffset(Row, c)] := S[c + 1]
+    else
+      CurrentBlockData[BlockOffset(Row, c)] := ' ';
+  end;
+end;
+
+procedure OpBlockFile; (* BLOCK-FILE ( filename-str -- ) or BLOCK-FILE <name> *)
+var
+  v: TForthValue;
+begin
+  if (DSP > 0) and (DStack[DSP].VType = ftString) then
+  begin
+    v := PopD;
+    if v.StrPtr <> nil then BlockFileName := v.StrPtr^;
+    FreeValue(v);
+  end
+  else
+    BlockFileName := NextRawToken;
+  WriteLn('Block file target set to: ', BlockFileName);
+end;
+
+procedure OpLoadBlock; (* LOAD-BLOCK ( block-num -- ) *)
+var
+  v: TForthValue;
+  F: File;
+  TargetNum, ReadBytes: Integer;
+begin
+  v := PopD;
+  if v.VType <> ftInteger then
+  begin
+    FreeValue(v);
+    raise Exception.Create('LOAD-BLOCK requires integer block number');
+  end;
+
+  TargetNum := v.IntVal;
+  FreeValue(v);
+
+  if not FileExists(BlockFileName) then
+  begin
+    FillChar(CurrentBlockData, BLOCK_SIZE, ' ');
+    CurrentBlockNum := TargetNum;
+    Exit;
+  end;
+
+  AssignFile(F, BlockFileName);
+  {$I-} Reset(F, 1); {$I+}
+  if IOResult <> 0 then
+    raise Exception.Create('Failed to open block file');
+
+  try
+    Seek(F, (TargetNum - 1) * BLOCK_SIZE);
+    BlockRead(F, CurrentBlockData, BLOCK_SIZE, ReadBytes);
+    if ReadBytes < BLOCK_SIZE then
+      FillChar(CurrentBlockData[ReadBytes], BLOCK_SIZE - ReadBytes, ' ');
+  finally
+    CloseFile(F);
+  end;
+
+  CurrentBlockNum := TargetNum;
+end;
+
+procedure OpSaveBlock; (* SAVE-BLOCK ( block-num -- ) *)
+var
+  v: TForthValue;
+  F: File;
+  TargetNum: Integer;
+begin
+  v := PopD;
+  if v.VType <> ftInteger then
+  begin
+    FreeValue(v);
+    raise Exception.Create('SAVE-BLOCK requires integer block number');
+  end;
+
+  TargetNum := v.IntVal;
+  FreeValue(v);
+
+  AssignFile(F, BlockFileName);
+  if FileExists(BlockFileName) then
+    {$I-} Reset(F, 1) {$I+}
+  else
+    {$I-} Rewrite(F, 1) {$I+};
+
+  if IOResult <> 0 then
+    raise Exception.Create('Failed to write block file');
+
+  try
+    Seek(F, (TargetNum - 1) * BLOCK_SIZE);
+    BlockWrite(F, CurrentBlockData, BLOCK_SIZE);
+  finally
+    CloseFile(F);
+  end;
+
+  WriteLn('Saved Block #', TargetNum, ' to "', BlockFileName, '".');
+end;
+
+procedure OpListBlock; (* LIST-BLOCK ( block-num -- ) *)
+var
+  v: TForthValue;
+  TargetNum, r: Integer;
+begin
+  if (DSP > 0) and (DStack[DSP].VType = ftInteger) then
+  begin
+    v := PopD;
+    TargetNum := v.IntVal;
+    FreeValue(v);
+    PushD(MakeInt(TargetNum));
+    OpLoadBlock;
+  end
+  else
+    TargetNum := CurrentBlockNum;
+
+  WriteLn('=== FORTH BLOCK #', TargetNum:3, ' (64x16) ===');
+  for r := 0 to BLOCK_ROWS - 1 do
+    WriteLn(r:2, ': |', GetBlockLine(r), '|');
+  WriteLn('==================================================================');
+end;
+
+procedure OpEditBlock; (* EDIT-BLOCK ( block-num -- )  interactive *)
+var
+  v: TForthValue;
+  TargetNum, r: Integer;
+  InputLine: String;
+begin
+  if (DSP > 0) and (DStack[DSP].VType = ftInteger) then
+  begin
+    v := PopD;
+    TargetNum := v.IntVal;
+    FreeValue(v);
+    PushD(MakeInt(TargetNum));
+    OpLoadBlock;
+  end
+  else
+    TargetNum := CurrentBlockNum;
+
+  WriteLn(#27'[2J'#27'[H'); (* clear screen via ANSI escapes *)
+  WriteLn('=================== VISUAL BLOCK EDITOR (BLOCK #', TargetNum:3, ') ===================');
+  WriteLn('Commands: <line 0-15> <text>, or SAVE, LIST, QUIT.');
+  WriteLn('------------------------------------------------------------------');
+
+  while True do
+  begin
+    for r := 0 to BLOCK_ROWS - 1 do
+      WriteLn(r:2, ': |', GetBlockLine(r), '|');
+    WriteLn('------------------------------------------------------------------');
+    Write('Block #', TargetNum, ' > ');
+    ReadLn(InputLine);
+
+    InputLine := Trim(InputLine);
+    if UpperCase(InputLine) = 'QUIT' then Break;
+
+    if UpperCase(InputLine) = 'SAVE' then
+    begin
+      PushD(MakeInt(TargetNum));
+      OpSaveBlock;
+      Continue;
+    end;
+
+    if UpperCase(InputLine) = 'LIST' then
+    begin
+      WriteLn(#27'[2J'#27'[H');
+      Continue;
+    end;
+
+    if (Length(InputLine) > 0) and (InputLine[1] in ['0'..'9']) then
+    begin
+      r := StrToIntDef(Copy(InputLine, 1, Pos(' ', InputLine + ' ') - 1), -1);
+      if (r >= 0) and (r < BLOCK_ROWS) then
+      begin
+        SetBlockLine(r, Copy(InputLine, Pos(' ', InputLine) + 1, 64));
+        WriteLn(#27'[2J'#27'[H');
+      end
+      else
+        WriteLn('Line number must be between 0 and 15.');
+    end;
+  end;
+end;
+
+procedure OpEvaluateBlock; (* EVAL-BLOCK ( block-num -- ) *)
+var
+  v: TForthValue;
+  TargetNum, r: Integer;
+  LineStr: ShortString;
+begin
+  v := PopD;
+  if v.VType <> ftInteger then
+  begin
+    FreeValue(v);
+    raise Exception.Create('EVAL-BLOCK requires integer block number');
+  end;
+
+  TargetNum := v.IntVal;
+  FreeValue(v);
+
+  PushD(MakeInt(TargetNum));
+  OpLoadBlock;
+
+  WriteLn('--- Evaluating Block #', TargetNum, ' ---');
+  for r := 0 to BLOCK_ROWS - 1 do
+  begin
+    LineStr := Trim(GetBlockLine(r));
+    if LineStr <> '' then
+      ProcessLine(LineStr);
+  end;
+  WriteLn('--- Block #', TargetNum, ' Evaluation Complete ---');
+end;
+
 (* --- Dictionary Initialization --- *)
 
 procedure InitDictionary;
@@ -2293,6 +2538,14 @@ begin
   AddWord('ALLOC', @OpAlloc);
   AddWord('FREE', @OpFree);
   AddWord('.HEAPMAP', @OpHeapMap);
+
+  (* 64x16 Block Editor *)
+  AddWord('BLOCK-FILE', @OpBlockFile);
+  AddWord('LOAD-BLOCK', @OpLoadBlock);
+  AddWord('SAVE-BLOCK', @OpSaveBlock);
+  AddWord('LIST-BLOCK', @OpListBlock);
+  AddWord('EDIT-BLOCK', @OpEditBlock);
+  AddWord('EVAL-BLOCK', @OpEvaluateBlock);
 end;
 
 (* --- Token Processing & Parser --- *)

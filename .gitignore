@@ -1,3 +1,4 @@
 /tfc
 /tfc.o
 tests/*.tmp
+tests/*.blk
