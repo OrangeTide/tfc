@@ -49,7 +49,16 @@ const
   HEAP_SIZE = 65536;
   MAX_COMPILE_BUF = 1024;
   MAX_ORDER = 16;
+  MAX_EDITOR_LINES = 256;
   CATCH_MARKER = $43415443; (* Magic Marker 'CATC' *)
+
+type
+  (* Line buffer used by the built-in text editor. *)
+  TEditorBuffer = record
+    Lines: array[1..MAX_EDITOR_LINES] of ShortString;
+    LineCount: Integer;
+    CurrentLine: Integer;
+  end;
 
 var
   (* Dual Stacks *)
@@ -73,6 +82,9 @@ var
   (* Heap Memory *)
   Heap: array[0..HEAP_SIZE - 1] of Byte;
   HeapPtr: Integer = 0;
+
+  (* Text editor line buffer *)
+  EdBuffer: TEditorBuffer;
 
   (* Compiler State *)
   State: Integer = 0; (* 0 = Interpret, 1 = Compile *)
@@ -1537,6 +1549,129 @@ begin
   until (Token = '') or (Pos(')', Token) > 0);
 end;
 
+(* --- Text Editor --- *)
+
+procedure OpEditClear; (* CLEAR ( -- ) *)
+var
+  i: Integer;
+begin
+  for i := 1 to MAX_EDITOR_LINES do
+    EdBuffer.Lines[i] := '';
+  EdBuffer.LineCount := 0;
+  EdBuffer.CurrentLine := 1;
+  WriteLn('Editor buffer cleared.');
+end;
+
+procedure OpEditAppend; (* APPEND ( text-str -- ) *)
+var
+  v: TForthValue;
+begin
+  v := PopD;
+  if v.VType <> ftString then
+  begin
+    FreeValue(v);
+    raise Exception.Create('APPEND requires a string argument');
+  end;
+
+  if EdBuffer.LineCount >= MAX_EDITOR_LINES then
+  begin
+    FreeValue(v);
+    raise Exception.Create('Editor buffer full');
+  end;
+
+  Inc(EdBuffer.LineCount);
+  if v.StrPtr <> nil then
+    EdBuffer.Lines[EdBuffer.LineCount] := v.StrPtr^
+  else
+    EdBuffer.Lines[EdBuffer.LineCount] := '';
+
+  FreeValue(v);
+end;
+
+procedure OpEditList; (* LIST ( -- ) *)
+var
+  i: Integer;
+begin
+  WriteLn('=== EDITOR BUFFER (', EdBuffer.LineCount, ' lines) ===');
+  if EdBuffer.LineCount = 0 then
+    WriteLn('<empty>')
+  else
+    for i := 1 to EdBuffer.LineCount do
+      WriteLn(i:3, ': ', EdBuffer.Lines[i]);
+  WriteLn('================================');
+end;
+
+procedure OpEditDelete; (* DELETE-LINE ( line-num -- ) *)
+var
+  v: TForthValue;
+  TargetLine, i: Integer;
+begin
+  v := PopD;
+  if v.VType <> ftInteger then
+  begin
+    FreeValue(v);
+    raise Exception.Create('DELETE-LINE requires line number');
+  end;
+
+  TargetLine := v.IntVal;
+  FreeValue(v);
+
+  if (TargetLine < 1) or (TargetLine > EdBuffer.LineCount) then
+    raise Exception.Create('Line number out of range');
+
+  for i := TargetLine to EdBuffer.LineCount - 1 do
+    EdBuffer.Lines[i] := EdBuffer.Lines[i + 1];
+
+  EdBuffer.Lines[EdBuffer.LineCount] := '';
+  Dec(EdBuffer.LineCount);
+  WriteLn('Line ', TargetLine, ' deleted.');
+end;
+
+procedure OpEditRun; (* RUN ( -- )  compile and execute the buffer *)
+var
+  i: Integer;
+begin
+  if EdBuffer.LineCount = 0 then
+  begin
+    WriteLn('Nothing to run: buffer empty.');
+    Exit;
+  end;
+
+  WriteLn('--- Executing Buffer ---');
+  for i := 1 to EdBuffer.LineCount do
+    if Trim(EdBuffer.Lines[i]) <> '' then
+      ProcessLine(EdBuffer.Lines[i]);
+  WriteLn('--- Execution Complete ---');
+end;
+
+procedure OpEditMode; (* EDIT ( -- )  interactive multi-line entry *)
+var
+  LineInput: String;
+begin
+  WriteLn('--- Interactive Text Editor ---');
+  WriteLn('Type lines of Forth code. Type END on a new line to finish.');
+  WriteLn;
+
+  while True do
+  begin
+    Write(EdBuffer.LineCount + 1:3, ': ');
+    ReadLn(LineInput);
+    if UpperCase(Trim(LineInput)) = 'END' then Break;
+
+    if EdBuffer.LineCount < MAX_EDITOR_LINES then
+    begin
+      Inc(EdBuffer.LineCount);
+      EdBuffer.Lines[EdBuffer.LineCount] := LineInput;
+    end
+    else
+    begin
+      WriteLn('Buffer full!');
+      Break;
+    end;
+  end;
+  WriteLn('Exited editor mode. Current total lines: ', EdBuffer.LineCount);
+end;
+
 (* --- Dictionary Initialization --- *)
 
 procedure InitDictionary;
@@ -1651,6 +1786,14 @@ begin
   AddWord('VLIST', @OpWords);
   AddWord('DUMP', @OpDump);
   AddWord('.HEAP', @OpDump);
+
+  (* Text Editor *)
+  AddWord('EDIT', @OpEditMode);
+  AddWord('LIST', @OpEditList);
+  AddWord('CLEAR', @OpEditClear);
+  AddWord('APPEND', @OpEditAppend);
+  AddWord('DELETE-LINE', @OpEditDelete);
+  AddWord('RUN', @OpEditRun);
 end;
 
 (* --- Token Processing & Parser --- *)
@@ -1662,6 +1805,7 @@ var
   rVal: Real;
   ValPtr: PForthValue;
   SingleCode: array[0..1] of PWord;
+  SavedOuterIP: PPWord;
 begin
   if Token = '' then Exit;
 
@@ -1679,11 +1823,15 @@ begin
     begin
       (* Run every interpreted word through the engine so that words which
          redirect IP (EXECUTE, CATCH, THROW) behave the same at the top
-         level as they do inside a colon definition. *)
+         level as they do inside a colon definition.  Save and restore the
+         caller's IP so a word that reenters the interpreter (RUN, INCLUDE)
+         does not corrupt an engine loop running above us. *)
+      SavedOuterIP := IP;
       SingleCode[0] := w;
       SingleCode[1] := nil;
       IP := @SingleCode[0];
       ExecuteEngine;
+      IP := SavedOuterIP;
     end
     else
     begin

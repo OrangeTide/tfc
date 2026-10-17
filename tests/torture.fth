@@ -116,6 +116,13 @@ WORDS DUP
 "words" . 100 100 ?=
 "dump" . HERE DUP 16 DUMP DROP 1 1 ?=
 
+\ --- Text editor buffer ---
+CLEAR
+"10 20 +" APPEND
+"100 +" APPEND
+LIST
+"editor-run" . RUN 130 ?=
+
 "TORTURE-COMPLETE" .
 .S
 BYE
