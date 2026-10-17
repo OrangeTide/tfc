@@ -58,6 +58,8 @@
 "to-str" . 42 >STR "42" ?=
 "to-int" . "123" >INT 123 ?=
 "to-real" . "2.5" >REAL 2.5 ?=
+"str-plus" . "val=" 42 + "val=42" ?=
+"str-plus2" . "x" "y" + "xy" ?=
 
 \ --- Heap memory ---
 "store-fetch" . HERE DUP 1234 SWAP ! @ 1234 ?=

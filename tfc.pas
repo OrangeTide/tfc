@@ -414,13 +414,45 @@ end;
 procedure OpAdd;
 var
   v1, v2: TForthValue;
+  s1, s2: ShortString;
+
+  (* Convert any value to its string form for inline concatenation. *)
+  function ValueToString(const v: TForthValue): ShortString;
+  begin
+    case v.VType of
+      ftInteger:  Result := IntToStr(v.IntVal);
+      ftDouble:   Result := IntToStr(v.DIntVal);
+      ftReal:     Result := FloatToStr(v.RealVal);
+      ftString:   if v.StrPtr <> nil then Result := v.StrPtr^ else Result := '';
+      ftDataAddr: Result := '$' + IntToHex(v.DataAddr, 4);
+      ftCodeAddr: Result := '$' + IntToHex(PtruInt(v.CodeAddr), 8);
+    else
+      Result := '';
+    end;
+  end;
+
 begin
   v2 := PopD; v1 := PopD;
+
+  (* If either operand is a string, + concatenates. *)
+  if (v1.VType = ftString) or (v2.VType = ftString) then
+  begin
+    s1 := ValueToString(v1);
+    s2 := ValueToString(v2);
+    FreeValue(v1); FreeValue(v2);
+    PushD(MakeString(s1 + s2));
+    Exit;
+  end;
+
   MatchMathTypes(v1, v2);
   if v1.VType = ftReal then PushD(MakeReal(v1.RealVal + v2.RealVal))
   else if v1.VType = ftDouble then PushD(MakeDouble(v1.DIntVal + v2.DIntVal))
   else if v1.VType = ftInteger then PushD(MakeInt(v1.IntVal + v2.IntVal))
-  else raise Exception.Create('Incompatible types for +');
+  else
+  begin
+    FreeValue(v1); FreeValue(v2);
+    raise Exception.Create('Incompatible types for +');
+  end;
 end;
 
 procedure OpSub;
