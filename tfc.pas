@@ -858,15 +858,8 @@ var
   v: TForthValue;
   res: ShortString;
 begin
-  v := PopD; res := '';
-  case v.VType of
-    ftInteger: res := IntToStr(v.IntVal);
-    ftDouble:  res := IntToStr(v.DIntVal);
-    ftReal:    res := FloatToStr(v.RealVal);
-    ftString:  if v.StrPtr <> nil then res := v.StrPtr^;
-    ftDataAddr:res := '$' + IntToHex(v.DataAddr, 4);
-    ftCodeAddr:res := '$' + IntToHex(PtruInt(v.CodeAddr), 8);
-  end;
+  v := PopD;
+  res := ValueToString(v);
   FreeValue(v);
   PushD(MakeString(res));
 end;
