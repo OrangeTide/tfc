@@ -60,6 +60,16 @@ type
     CurrentLine: Integer;
   end;
 
+  (* Record of a named heap allocation (VARIABLE / BUFFER:). *)
+  PHeapSymbol = ^THeapSymbol;
+  THeapSymbol = record
+    Name: ShortString;
+    Addr: Integer;         (* starting byte offset in Heap *)
+    Size: Integer;         (* size allocated in bytes *)
+    ElemType: TForthType;  (* element type stored *)
+    Prev: PHeapSymbol;     (* linked list chain *)
+  end;
+
 var
   (* Dual Stacks *)
   DStack: array[1..MAX_STACK] of TForthValue;
@@ -85,6 +95,9 @@ var
 
   (* Text editor line buffer *)
   EdBuffer: TEditorBuffer;
+
+  (* Chain of named heap allocations, most recent first *)
+  HeapSymbols: PHeapSymbol = nil;
 
   (* Compiler State *)
   State: Integer = 0; (* 0 = Interpret, 1 = Compile *)
@@ -1854,6 +1867,97 @@ begin
   WriteLn('Exited editor mode. Current total lines: ', EdBuffer.LineCount);
 end;
 
+(* --- Named Heap Variables --- *)
+
+procedure RegisterHeapSymbol(const Name: ShortString; Addr, Size: Integer; ElemType: TForthType);
+var
+  sym: PHeapSymbol;
+begin
+  New(sym);
+  sym^.Name := UpperCase(Name);
+  sym^.Addr := Addr;
+  sym^.Size := Size;
+  sym^.ElemType := ElemType;
+  sym^.Prev := HeapSymbols;
+  HeapSymbols := sym;
+end;
+
+(* Runtime for a VARIABLE/BUFFER: word: push the address of its storage. *)
+procedure OpVarRuntime;
+begin
+  PushD(MakeDataAddr(Integer(PtrInt(W^.Param))));
+end;
+
+procedure OpVariable; (* VARIABLE <name> ( -- ) *)
+var
+  Name: ShortString;
+  addr: Integer;
+  w: PWord;
+begin
+  if State = 1 then raise Exception.Create('VARIABLE cannot be used in compile mode');
+  Name := NextRawToken;
+  if Name = '' then raise Exception.Create('VARIABLE: expected a name');
+
+  addr := HeapPtr;
+  if addr + SizeOf(Integer) > HEAP_SIZE then
+    raise Exception.Create('Out of heap for VARIABLE');
+  Inc(HeapPtr, SizeOf(Integer));
+  PInteger(@Heap[addr])^ := 0;
+
+  w := AddWord(Name, @OpVarRuntime);
+  w^.Param := Pointer(PtrInt(addr));
+  RegisterHeapSymbol(Name, addr, SizeOf(Integer), ftInteger);
+end;
+
+procedure OpBuffer; (* BUFFER: ( size -- ) <name> *)
+var
+  v: TForthValue;
+  Name: ShortString;
+  sz, addr: Integer;
+  w: PWord;
+begin
+  if State = 1 then raise Exception.Create('BUFFER: cannot be used in compile mode');
+  v := PopD;
+  if v.VType <> ftInteger then
+  begin
+    FreeValue(v);
+    raise Exception.Create('BUFFER: requires integer size');
+  end;
+  sz := v.IntVal;
+  FreeValue(v);
+  if sz <= 0 then raise Exception.Create('BUFFER: size must be positive');
+
+  Name := NextRawToken;
+  if Name = '' then raise Exception.Create('BUFFER: expected a name');
+
+  addr := HeapPtr;
+  if addr + sz > HEAP_SIZE then
+    raise Exception.Create('Out of heap for BUFFER:');
+  Inc(HeapPtr, sz);
+
+  w := AddWord(Name, @OpVarRuntime);
+  w^.Param := Pointer(PtrInt(addr));
+  RegisterHeapSymbol(Name, addr, sz, ftInteger);
+end;
+
+procedure OpVars; (* .VARS ( -- ) *)
+var
+  sym: PHeapSymbol;
+begin
+  WriteLn('=== NAMED HEAP VARIABLES ===');
+  sym := HeapSymbols;
+  if sym = nil then
+    WriteLn('  <none>')
+  else
+    while sym <> nil do
+    begin
+      WriteLn('  ', sym^.Name, ' @ $', IntToHex(sym^.Addr, 4),
+              ' | ', sym^.Size, ' bytes');
+      sym := sym^.Prev;
+    end;
+  WriteLn('============================');
+end;
+
 (* --- Dictionary Initialization --- *)
 
 procedure InitDictionary;
@@ -1980,6 +2084,12 @@ begin
   AddWord('SAVE-BUF', @OpEditSave);
   AddWord('LOAD-BUF', @OpEditLoad);
   AddWord('FIND-REPLACE', @OpEditFindReplace);
+
+  (* Named Heap Variables *)
+  AddWord('VARIABLE', @OpVariable);
+  AddWord('BUFFER:', @OpBuffer);
+  AddWord('.VARS', @OpVars);
+  AddWord('VARS', @OpVars);
 end;
 
 (* --- Token Processing & Parser --- *)

@@ -108,6 +108,15 @@ ONLY FORTH
 : STRSTRESS 0 100 0 DO "x" DROP 1 + LOOP ;
 "str-stress" . STRSTRESS 100 ?=
 
+\ --- Named heap variables ---
+VARIABLE COUNTER
+42 COUNTER !
+"variable" . COUNTER @ 42 ?=
+10 BUFFER: SCRATCH
+99 SCRATCH !
+"buffer" . SCRATCH @ 99 ?=
+.VARS
+
 \ --- Stack inspector (non-destructive) ---
 "inspect" . 1 2 3 .TYPES + + 6 ?=
 \ WORDS alone lists everything; WORDS <prefix> consumes the next token as a filter.
