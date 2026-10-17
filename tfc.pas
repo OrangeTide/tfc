@@ -2737,6 +2737,53 @@ begin
   PushD(MakeDataAddr(TargetHeapPtr));
 end;
 
+(* TVARIABLE <name>: reserve a cell of target data and define a word that
+   pushes its address, so target @ and ! can read and write it. *)
+procedure OpTargetVariable;
+var
+  nm: ShortString;
+  dataAddr, wordAddr: Integer;
+begin
+  if TargetCompiling then raise Exception.Create('TVARIABLE cannot be used while compiling a target word');
+  nm := NextRawToken;
+  if nm = '' then raise Exception.Create('TVARIABLE requires a name');
+
+  dataAddr := TargetHeapPtr;
+  EmitTargetCell(0);                 (* the variable's storage *)
+  wordAddr := TargetHeapPtr;
+  EmitTargetCell(TOP_LIT);
+  EmitTargetCell(dataAddr);
+  EmitTargetCell(TOP_EXIT);
+  AddTargetColon(nm, wordAddr);
+end;
+
+(* TCONSTANT <name> ( n -- ): define a target word that pushes n. *)
+procedure OpTargetConstant;
+var
+  v: TForthValue;
+  nm: ShortString;
+  wordAddr, n: Integer;
+begin
+  if TargetCompiling then raise Exception.Create('TCONSTANT cannot be used while compiling a target word');
+  v := PopD;
+  if v.VType <> ftInteger then
+  begin
+    FreeValue(v);
+    raise Exception.Create('TCONSTANT requires an integer value');
+  end;
+  n := v.IntVal;
+  FreeValue(v);
+
+  nm := NextRawToken;
+  if nm = '' then raise Exception.Create('TCONSTANT requires a name');
+
+  wordAddr := TargetHeapPtr;
+  EmitTargetCell(TOP_LIT);
+  EmitTargetCell(n);
+  EmitTargetCell(TOP_EXIT);
+  AddTargetColon(nm, wordAddr);
+end;
+
 procedure OpTargetAllot; (* TALLOT ( n -- ) *)
 var
   v: TForthValue;
@@ -3370,6 +3417,8 @@ begin
   (* Metacompiler *)
   AddWord('T:', @OpTargetColon);
   AddWord('TCREATE', @OpTargetCreate);
+  AddWord('TVARIABLE', @OpTargetVariable);
+  AddWord('TCONSTANT', @OpTargetConstant);
   AddWord('THERE', @OpTargetHere);
   AddWord('TALLOT', @OpTargetAllot);
   AddWord('T,', @OpTargetComma);

@@ -208,6 +208,17 @@ T: TXOR XOR T;
 \ Nested loops: J reads the outer index; sum of outer index over inner passes.
 T: NLJ 0 2 0 TDO 2 0 TDO J + TLOOP TLOOP T;
 "mc-j" . 0 T' NLJ RUN-TARGET 2 ?=
+
+\ Target data memory: a variable persists across separate RUN-TARGET calls.
+TVARIABLE V
+T: STOREIT V ! T;
+T: LOADIT V @ T;
+"mc-var" . 42 1 T' STOREIT RUN-TARGET 0 T' LOADIT RUN-TARGET 42 ?=
+
+\ Target constants.
+7 TCONSTANT SEVEN
+T: USESEVEN SEVEN SEVEN + T;
+"mc-const" . 0 T' USESEVEN RUN-TARGET 14 ?=
 "mc-comma" . THERE >INT 42 T, THERE >INT SWAP - 4 ?=
 TWORDS
 0 64 .THEAP
