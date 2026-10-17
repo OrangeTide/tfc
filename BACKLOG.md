@@ -76,6 +76,14 @@ tinylang-shaped part of tfc (small opcode VM, cross-compile, image, TSEE).
   TALLOT / TCREATE / T' these let host code build target words by hand and roll
   branches by emitting ZBRANCH/BRANCH and patching with T!. **Done.** The full
   macro redesign stays out of scope.
+  Follow-up also done: TMACRO marks a host word as a target macro, so it runs
+  during target compilation and can be used inside a T: definition like the
+  built-in TIF/TTHEN. A user can now define new target control flow entirely in
+  host Forth (e.g. `: MIF TOPCODE ZBRANCH T, THERE 0 T, ; TMACRO`) with no
+  Pascal change. TOPCODE is immediate and State-aware so it works inside a
+  definition (compiles the opcode as a literal) as well as at the top level.
+  A target macro is refused inside an effect-checked word, since the checker
+  cannot model opcodes a macro emits directly.
 - **Locals (named arguments).** **Done.** `: W { a b } a b + ;` declares
   locals bound right to left from the data stack, referenced by name, and they
   shadow dictionary words. Implemented with host primitives (ENTER-LOCALS,
