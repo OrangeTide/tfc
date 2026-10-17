@@ -1,0 +1,63 @@
+# Backlog
+
+Ideas and research queued for later; not yet scheduled work.
+
+## tinylang research: findings
+
+Reviewed `~/Vibe/tinylang` (a Forth-family seed language: tiny C kernel plus a
+self-hosted prelude of macros). It is the inverse of tfc's architecture. Its
+kernel has no type system and almost no language; `:`/`;`, control flow,
+records, modules, locals, and static type checking are all library code built
+by macros over a compile-time IR stack (S) and a compile-time tag stack (T).
+tfc is the opposite: every word is hand-written Pascal and values are tagged at
+runtime. A wholesale port would be a rewrite, not an enhancement. The ideas
+that do fit land most naturally on the metacompiler, which is already the
+tinylang-shaped part of tfc (small opcode VM, cross-compile, image, TSEE).
+
+### Adopt
+
+1. **Compile-time stack-effect / balance checking for target words.**
+   tinylang's central idea (design sections 4, A.33, A.35, A.36): a separate
+   compile-time stack; each word has a known effect; branches and loops must
+   leave it balanced across arms and iterations; the definition close verifies
+   the body against a declared effect, with no change to the runtime. Our
+   target is integer-only, so we want the depth version, not a type lattice:
+   every target opcode has a fixed stack delta, so `T:` can declare
+   `( n n -- n )`, and TIF/TELSE/TTHEN/TDO/TLOOP/T; verify balance while
+   compiling. Today a malformed target word only fails at RUN-TARGET; this
+   catches it at compile time, reusing the branch-mark stack we already keep.
+   **In progress (item #1).**
+
+2. **A Forth prelude loaded at startup.** tinylang bakes its prelude into the
+   binary so the kernel boots into a full language. We have INCLUDE and buffer
+   RUN already. Move higher-level host words (NIP ROT 2DUP NEGATE 1+ 1- <= >=
+   <> ?DUP CASE ...) out of Pascal into a prelude.fth compiled at startup,
+   optionally amalgamated. Shrinks the Pascal surface; more self-hosting.
+
+3. **Narrow storage vs promoting arithmetic** (their section 4.3) is already
+   what our rank-based promotion does (Integer < Double < Real). Validation,
+   no work.
+
+### Longer term
+
+- **Homoiconic quotations + macros** (`{ ... }` with `$` holes; emit vs splice
+  tiers, sections 3.3-3.4). Control constructs become library macros instead of
+  kernel code. For us: target code as a first-class cell array that user macros
+  transform, so new target control flow needs no Pascal change. The natural
+  long-term direction for the metacompiler, but a real redesign of how the
+  target compiler takes input.
+- **Records, locals, modules** - all prelude macros in tinylang; new features
+  in tfc. Locals (named arguments) is the most broadly useful.
+
+### Skip
+
+- Their conservative GC'd region (A.34, ~169 lines of C) exists mainly for
+  aggregate-return. We have a free-list allocator and no aggregate-returning
+  words, so it is not needed.
+- The tiny-kernel purity itself does not transfer; tfc is a maximalist
+  interpreter by construction.
+
+## Research tinylang prelude system (original note)
+
+Research `~/Vibe/tinylang` for advanced concepts that suit our stack-machine
+and metacompiler design. Superseded by the findings above.
