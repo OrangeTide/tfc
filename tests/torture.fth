@@ -240,6 +240,25 @@ TSEE SQUARE
 TSEE CUBE
 "mc-see" . 1 1 ?=
 
+\ --- Prelude words (defined in Forth, loaded at startup) ---
+"pre-nip" . 5 9 NIP 9 ?=
+"pre-tuck" . 3 4 TUCK + + 11 ?=
+"pre-2drop" . 1 2 3 2DROP 1 ?=
+"pre-2dup" . 3 4 2DUP + + + 14 ?=
+"pre-rot" . 1 2 3 ROT 1 ?= 2DROP
+"pre-mrot" . 1 2 3 -ROT 2 ?= 2DROP
+"pre-negate" . 5 NEGATE -5 ?=
+"pre-1plus" . 9 1+ 10 ?=
+"pre-1minus" . 9 1- 8 ?=
+"pre-0eq" . 0 0= -1 ?=
+"pre-0lt" . -3 0< -1 ?=
+"pre-0gt" . 3 0> -1 ?=
+"pre-ne" . 4 5 <> -1 ?=
+"pre-le" . 3 3 <= -1 ?=
+"pre-ge" . 5 3 >= -1 ?=
+"pre-qdup-0" . 0 ?DUP 0 ?=
+"pre-qdup-n" . 7 ?DUP + 14 ?=
+
 \ --- Metacompiler stack-effect checking ---
 \ A ( in -- out ) comment turns on compile-time depth checking; the body must
 \ match the declared effect and every branch/loop must stay balanced.

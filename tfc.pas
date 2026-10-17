@@ -3808,6 +3808,52 @@ begin
   end;
 end;
 
+(* --- Prelude --- *)
+
+(* Higher-level words defined in Forth rather than Pascal.  The source is
+   amalgamated into the binary and compiled at startup, right after the Pascal
+   primitives are installed, so the engine boots into a fuller language without
+   depending on an external file.  New convenience words belong here, not in a
+   new Pascal Op procedure. *)
+const
+  PRELUDE: array[1..16] of ShortString = (
+    ': NIP SWAP DROP ;',          (* ( a b -- b ) *)
+    ': TUCK SWAP OVER ;',         (* ( a b -- b a b ) *)
+    ': 2DROP DROP DROP ;',        (* ( a b -- ) *)
+    ': 2DUP OVER OVER ;',         (* ( a b -- a b a b ) *)
+    ': ROT >R SWAP R> SWAP ;',    (* ( a b c -- b c a ) *)
+    ': -ROT ROT ROT ;',           (* ( a b c -- c a b ) *)
+    ': NEGATE 0 SWAP - ;',        (* ( n -- -n ) *)
+    ': 1+ 1 + ;',                 (* ( n -- n+1 ) *)
+    ': 1- 1 - ;',                 (* ( n -- n-1 ) *)
+    ': 0= 0 = ;',                 (* ( n -- flag ) *)
+    ': 0< 0 < ;',
+    ': 0> 0 > ;',
+    ': <> = 0= ;',                (* ( a b -- flag ) *)
+    ': <= > 0= ;',
+    ': >= < 0= ;',
+    ': ?DUP DUP IF DUP THEN ;'    (* ( n -- n n | 0 ) duplicate if non-zero *)
+  );
+
+procedure LoadPrelude;
+var
+  i: Integer;
+begin
+  for i := Low(PRELUDE) to High(PRELUDE) do
+  begin
+    try
+      ProcessLine(PRELUDE[i]);
+    except
+      on E: Exception do
+      begin
+        WriteLn('FATAL: prelude line ', i, ' failed: ', E.Message);
+        WriteLn('  ', PRELUDE[i]);
+        Halt(1);
+      end;
+    end;
+  end;
+end;
+
 (* --- Main Interactive REPL Entry Point --- *)
 
 var
@@ -3818,6 +3864,7 @@ begin
   InitDictionary;
   InitHeap;
   InitTargetDict;
+  LoadPrelude;
   WriteLn('Complete Typed Dual-Stack Direct-Threaded Forth Engine Ready.');
   WriteLn('Enter Forth commands (e.g. 10 2.5 + . or : SQUARE DUP * ; 5 SQUARE .)');
   WriteLn('Enter ''BYE'' to quit.');
