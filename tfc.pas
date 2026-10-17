@@ -1769,6 +1769,63 @@ begin
   WriteLn('Loaded ', EdBuffer.LineCount, ' line(s) from "', FileName, '".');
 end;
 
+procedure OpEditFindReplace; (* FIND-REPLACE ( old-str new-str -- ) *)
+var
+  vOld, vNew: TForthValue;
+  OldStr, NewStr: ShortString;
+  i, MatchCount: Integer;
+
+  (* Replace every occurrence of OldSub in S with NewSub, counting matches.
+     A single forward pass avoids rescanning text just inserted. *)
+  function StringReplaceAll(const S, OldSub, NewSub: ShortString): ShortString;
+  var
+    Res: String;
+    j: Integer;
+  begin
+    Res := '';
+    j := 1;
+    while j <= Length(S) do
+    begin
+      if (OldSub <> '') and (Copy(S, j, Length(OldSub)) = OldSub) then
+      begin
+        Res := Res + NewSub;
+        Inc(j, Length(OldSub));
+        Inc(MatchCount);
+      end
+      else
+      begin
+        Res := Res + S[j];
+        Inc(j);
+      end;
+    end;
+    Result := Copy(Res, 1, 255);
+  end;
+
+begin
+  vNew := PopD;
+  vOld := PopD;
+
+  if (vOld.VType <> ftString) or (vNew.VType <> ftString) then
+  begin
+    FreeValue(vOld); FreeValue(vNew);
+    raise Exception.Create('FIND-REPLACE requires two string arguments');
+  end;
+
+  if vOld.StrPtr <> nil then OldStr := vOld.StrPtr^ else OldStr := '';
+  if vNew.StrPtr <> nil then NewStr := vNew.StrPtr^ else NewStr := '';
+  FreeValue(vOld);
+  FreeValue(vNew);
+
+  if OldStr = '' then
+    raise Exception.Create('Search target string cannot be empty');
+
+  MatchCount := 0;
+  for i := 1 to EdBuffer.LineCount do
+    EdBuffer.Lines[i] := StringReplaceAll(EdBuffer.Lines[i], OldStr, NewStr);
+
+  WriteLn('Replaced ', MatchCount, ' occurrence(s) of "', OldStr, '" with "', NewStr, '".');
+end;
+
 procedure OpEditMode; (* EDIT ( -- )  interactive multi-line entry *)
 var
   LineInput: String;
@@ -1922,6 +1979,7 @@ begin
   AddWord('RUN', @OpEditRun);
   AddWord('SAVE-BUF', @OpEditSave);
   AddWord('LOAD-BUF', @OpEditLoad);
+  AddWord('FIND-REPLACE', @OpEditFindReplace);
 end;
 
 (* --- Token Processing & Parser --- *)

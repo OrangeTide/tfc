@@ -132,6 +132,10 @@ CLEAR
 CLEAR
 "tests/torture.tmp" LOAD-BUF
 "save-load" . RUN 49 ?=
+CLEAR
+"5 DUP +" APPEND
+"DUP +" "DUP *" FIND-REPLACE
+"find-replace" . RUN 25 ?=
 
 "TORTURE-COMPLETE" .
 .S
