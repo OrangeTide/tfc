@@ -34,10 +34,14 @@ tinylang-shaped part of tfc (small opcode VM, cross-compile, image, TSEE).
    negative (tests/badeffect.fth, rejected with recovery).
 
 2. **A Forth prelude loaded at startup.** tinylang bakes its prelude into the
-   binary so the kernel boots into a full language. We have INCLUDE and buffer
-   RUN already. Move higher-level host words (NIP ROT 2DUP NEGATE 1+ 1- <= >=
-   <> ?DUP CASE ...) out of Pascal into a prelude.fth compiled at startup,
-   optionally amalgamated. Shrinks the Pascal surface; more self-hosting.
+   binary so the kernel boots into a full language. **Done (mechanism).** The
+   PRELUDE array in tfc.pas is amalgamated into the binary and compiled by
+   LoadPrelude right after the Pascal primitives, so there is no runtime file
+   dependency. It currently defines NIP TUCK 2DROP 2DUP ROT -ROT NEGATE 1+ 1-
+   0= 0< 0> <> <= >= ?DUP in Forth. New convenience words go here, not into a
+   new Pascal Op. Still to move/add: CASE/OF/ENDOF and other compiling
+   structures (need immediate words), and anything else currently hand-written
+   in Pascal that reduces to existing primitives.
 
 3. **Narrow storage vs promoting arithmetic** (their section 4.3) is already
    what our rank-based promotion does (Integer < Double < Real). Validation,
