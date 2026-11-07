@@ -888,6 +888,43 @@ begin
   FreeValue(v1); FreeValue(v2);
 end;
 
+(* Logical bit shifts.  Both take the value below the shift count:
+   LSHIFT ( x u -- x<<u ) and RSHIFT ( x u -- x>>u ), with a zero-filled
+   right shift.  The count is unsigned; a count of 32 or more yields 0, as
+   in gforth, so callers need not special-case wide shifts.  Operands must
+   be integers. *)
+procedure OpLShift;
+var
+  v1, v2: TForthValue;
+  x, n: Integer;
+begin
+  v2 := PopD; v1 := PopD;
+  if (v1.VType <> ftInteger) or (v2.VType <> ftInteger) then
+    raise Exception.Create('LSHIFT requires integer arguments');
+  x := v1.IntVal; n := v2.IntVal;
+  FreeValue(v1); FreeValue(v2);
+  if (n >= 32) or (n < 0) then
+    PushD(MakeInt(0))
+  else
+    PushD(MakeInt(Integer(LongWord(x) shl n)));
+end;
+
+procedure OpRShift;
+var
+  v1, v2: TForthValue;
+  x, n: Integer;
+begin
+  v2 := PopD; v1 := PopD;
+  if (v1.VType <> ftInteger) or (v2.VType <> ftInteger) then
+    raise Exception.Create('RSHIFT requires integer arguments');
+  x := v1.IntVal; n := v2.IntVal;
+  FreeValue(v1); FreeValue(v2);
+  if (n >= 32) or (n < 0) then
+    PushD(MakeInt(0))
+  else
+    PushD(MakeInt(Integer(LongWord(x) shr n)));
+end;
+
 (* --- Advanced Math Primitives --- *)
 
 (* Coerce a numeric value to Real for transcendental math.  Accepts all three
@@ -4461,6 +4498,8 @@ begin
   AddWord('*', @OpMul);
   AddWord('/', @OpDiv);
   AddWord('MOD', @OpMod);
+  AddWord('LSHIFT', @OpLShift);
+  AddWord('RSHIFT', @OpRShift);
   AddWord('=', @OpEqual);
   AddWord('<', @OpLessThan);
   AddWord('>', @OpGreaterThan);

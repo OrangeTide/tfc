@@ -15,6 +15,14 @@
 "int-mod" . 17 5 MOD 2 ?=
 "int-neg" . 0 5 - -5 ?=
 
+\ --- Logical bit shifts ---
+"lshift" . 1 4 LSHIFT 16 ?=
+"rshift" . 255 4 RSHIFT 15 ?=
+"lshift-pack" . 13 3 LSHIFT 104 ?=
+"lshift-signbit" . 1 31 LSHIFT -2147483648 ?=
+"lshift-wide" . 1 32 LSHIFT 0 ?=
+"rshift-logical" . -1 1 RSHIFT 2147483647 ?=
+
 \ --- Real arithmetic and mixed promotion ---
 "real-div" . 7.0 2.0 / 3.5 ?=
 "mix-mul" . 5 2.0 * 10.0 ?=
