@@ -2,7 +2,8 @@
 
 This is a design specification, not an implementation plan with dates. It
 describes what tfc v2 is, the type system it rests on, the word set it keeps or
-drops, and the order it could be built in.
+drops, and the order it could be built in. A closing section gives a relative
+effort estimate in engineer-days, not a dated schedule.
 
 ## Relationship to v1
 
@@ -300,6 +301,89 @@ checkers is possible but not required for a first v2.
 
 Each step is checkable on its own and should carry its own tests, the same way
 v1 features did.
+
+## Implementation approach and effort estimate
+
+### Approach: a fresh v2 that forks v1's runtime, not an in-place extension
+
+Two ways to reach v2 were weighed: extend the live v1 interpreter in place, or
+build a separate v2 that forks v1's runtime and adds a static type layer on top.
+The fork is both the spec's intent and the more straightforward path.
+
+Grounding, from the current `tfc.pas` (about 4,950 lines of single-file Pascal,
+a maximalist immediate-mode interpreter):
+
+- Values are runtime-tagged (`TForthType = (ftInteger, ftDouble, ftReal,
+  ftString, ftCodeAddr, ftDataAddr, ftObject)`). There is no `ftBool`.
+- The host `:` compiler has no compile-time stack model at all.
+- The only existing compile-time checker is the target metacompiler's, and it is
+  depth-only (a `MinIn`/`Delta` integer pair per opcode). It counts stack slots.
+  It has no type variables, no row variables, and no unifier, so it does not
+  reduce the v2 work. It only shows a simpler cousin was built.
+- The object system was already built as v2's runtime substrate: single-receiver
+  dispatch, method tables, inheritance by prefix layout, `NEW` with optional
+  `.init`, `SEALED`, `COPY`, `FREE`.
+
+Extension is the harder path, not the easier one:
+
+1. v1 executes words as it reads them (immediate mode). A static checker needs a
+   two-phase model: buffer a whole definition, check it, then compile. That
+   fights v1's core loop.
+2. v2's premise is that a program is checked before it runs. v1's whole value
+   model is runtime tags plus `MatchMathTypes` promotion. Extending drags that
+   dynamic machinery along as dead weight.
+3. v2 removes words that are still in v1's Pascal core and prelude: `?DUP`,
+   runtime-index `PICK` and `ROLL`, `CATCH` and `THROW`, the `ftDouble` split,
+   and integer-as-flag.
+4. It risks destabilizing a working, tested v1, which this spec says should stay
+   exactly as it is.
+
+The fork is cheaper because it reuses v1's engine, object store, dictionary,
+vocabularies, locals, quotation runtime, I/O, and target metacompiler as they
+are. The genuinely new code is the static type layer. So the rewrite here means
+forking the Pascal source, stripping the untypeable words, and adding a type
+front-end, which is far less work than a from-scratch rebuild.
+
+### Estimate
+
+Engineer-days below are focused solo work. New LOC is net new Pascal on top of
+the forked runtime. Step numbers follow the build order above, with an added
+step 0 for the fork.
+
+| # | Step | New LOC | Days | Risk |
+|---|------|--------:|-----:|------|
+| 0 | Fork and strip: remove `?DUP`, runtime `PICK`/`ROLL`, `CATCH`/`THROW`, collapse `ftDouble` into one Int, add `ftBool`, restructure the outer loop to two-phase | 300-500 | 2-4 | Med |
+| 1 | Stack-effect algebra and unifier: element type vars, row vars, substitution, occurs-check, composition by unification, core signature table | 600-900 | 5-8 | High |
+| 2 | Colon inference, boundary annotations, required-annotation recursion | 300-500 | 3-5 | Med |
+| 3 | Typed control flow: `IF`/`ELSE`/`THEN` and loops, same-effect branch rule, neutral-body loop rule | 250-400 | 3-4 | Med |
+| 4 | Quotations carry typed effects, typed `EXECUTE` (runtime forked from v1) | 200-300 | 2-3 | Low |
+| 5 | Numerics: compile-time overload resolution, `>INT`/`>REAL`/`>STR` | 200-300 | 2-3 | Low |
+| 6 | Objects typed layer: field type annotations, fields as typed methods, compile-time vtable with runtime fallback, check `M:`/`NEW` against declared effects (runtime store forked from v1) | 400-600 | 4-6 | Med |
+| 7 | Typed error-handling construct: protected and handler quotations with matching output effect | 200-300 | 2-4 | Med |
+| - | Integration, per-step negative-test suites (like `tests/badeffect.fth`), manual docs | - | 6-8 | - |
+
+Totals: roughly 2,500 to 4,000 new LOC, and about 35 to 45 engineer-days, which
+is near 7 to 9 focused weeks solo.
+
+### What dominates and where the risk sits
+
+- Step 1 is the critical path and the real risk. It gates steps 2 through 5, it
+  has no precedent in the codebase, and getting unification, row variables, the
+  occurs-check, and composition right is where this kind of project usually
+  overruns. If step 1 lands clean, the rest is mechanical.
+- Step 6 is cheaper than it looks only because the runtime half is forked from
+  v1. Done from scratch it would be two to three times the figure above. This is
+  the single biggest reason the fork beats both from-scratch and in-place
+  extension.
+- Steps 4 and 5 are low-risk once step 1 exists.
+
+### Caveats
+
+These figures assume the spec is treated as fixed rather than redesigned
+mid-build, and that the open questions below stay deferred rather than adopted.
+Adding implicit Int to Real widening, or type classes, would push steps 1 and 5
+up materially. Merging the target checker into the host type system, also an
+open question, is not included.
 
 ## Open questions
 
