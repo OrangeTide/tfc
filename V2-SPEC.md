@@ -377,6 +377,82 @@ is near 7 to 9 focused weeks solo.
   extension.
 - Steps 4 and 5 are low-risk once step 1 exists.
 
+### Step 1 task breakdown
+
+Step 1 is the standalone checker: it runs over a token stream with a fixed
+signature table, no colon definitions yet (those are step 2). The deliverable is
+a checker you can feed a word sequence and get back either the composed effect or
+a located type error. It breaks into ordered, independently testable pieces.
+
+1. **Type-term and effect representation** (about 120 to 180 LOC, 1 day). Pascal
+   structures for type terms (base types `Int Real Bool String Addr`, element
+   type variables, and quotation types holding a nested effect), a node with a
+   kind tag and a pointer payload. A stack is an ordered list of element terms
+   with a row variable at the tail, and an effect is an input and output stack
+   that share variables. A fresh-variable allocator (a monotonic counter) serves
+   both element and row variables. Acceptance: build `( R a -- R a a )` in code
+   and round-trip it through the printer (item 6).
+
+2. **Substitution and occurs-check** (about 100 to 150 LOC, 1 day). An
+   environment binding element and row variables to terms, a resolve that follows
+   bindings to a term's current form, and an apply that materializes a fully
+   substituted copy. The occurs-check refuses binding a variable to a term that
+   contains it, for both element and row variables. Acceptance: binding
+   `a := Int` then resolving `( R a -- R a a )` yields `( R Int -- R Int Int )`,
+   and an occurs cycle is rejected.
+
+3. **Unification of element terms** (about 120 to 180 LOC, 1.5 days). Unify two
+   element terms: variable to anything with the occurs-check, base to the same
+   base, and quotation to quotation by recursing into both effects through item
+   4. A failure result carries the two terms that clashed. Acceptance: `Int ~ Int`
+   succeeds, `Int ~ Bool` fails, `a ~ Int` binds `a`, and quotation effects unify
+   element-wise.
+
+4. **Unification of stacks and row variables** (about 150 to 220 LOC, 2 days).
+   This is the hard part and where most of step 1's risk lives. Unify two stacks
+   from the top down, pairing element terms, then unify the remaining tails. The
+   row cases are row variable against row variable, and row variable against some
+   elements followed by a row variable. A length mismatch where neither tail is an
+   open row variable is a failure. Budget the schedule slip here. Acceptance:
+   `R a b ~ S c` binds the rows and elements consistently, `R a ~ R a b` fails,
+   and a dedicated negative-test file covers it.
+
+5. **Composition over a token stream** (about 100 to 150 LOC, 1 day). Given
+   `f : (R -- S)` then `g : (S' -- T)`, fresh-rename each word's signature per
+   use, unify `S` with `S'`, and produce `(R -- T)` under the resulting
+   substitution. Fold this across a token list, threading the running effect and
+   substitution. On failure, report at the offending token, stop, then reset
+   state for recovery, mirroring v1's `badeffect` handling. Acceptance: `DUP *`
+   composes to `( R Int -- R Int )` under a monomorphic `*`, and `DROP DROP` on a
+   one-deep input is a located error.
+
+6. **Effect pretty-printer** (about 60 to 100 LOC, 0.5 day). Render an effect as
+   `( R a a -- R a )` with stable, readable variable names assigned fresh per
+   render, used by both error messages and tests. Expose it as a debug word so
+   the test harness can print and assert. Acceptance: every example effect in this
+   spec round-trips to a canonical string.
+
+7. **Core signature table** (about 80 to 120 LOC, 0.5 day). Fixed signatures for
+   the kept shuffles `DUP DROP SWAP OVER ROT -ROT NIP TUCK 2DUP 2DROP`, integer
+   literals pushing `Int`, and arithmetic and comparison kept monomorphic here
+   (`+ - * /` as `Int Int -- Int`, comparisons as `Int Int -- Bool`). Overload
+   resolution is deferred to step 5, so this table is a placeholder for those.
+   Acceptance: each shuffle's computed effect matches the notation in this spec.
+
+8. **Checker driver and test suite** (about 80 to 120 LOC, 1 day). A mode or word
+   that reads a token stream, runs item 5, and prints the composed effect or the
+   error, with no colon parsing yet. Positive tests (shuffle compositions with
+   known results) and negative tests (unify failure, underflow) live as
+   `tests/*.fth` following the existing `tests/run.sh` pattern, including a step-1
+   analog of `tests/badeffect.fth`. Acceptance: the suite passes and the negative
+   cases fail with located, recoverable errors.
+
+Dependency order: item 1, then item 2, then items 3 and 6, then item 4, then item
+5, then items 7 and 8. Item 6 is pulled early because items 3 and 4 need it to be
+testable at all. These subtasks sum to roughly 700 to 1,000 LOC and 8 to 9 days,
+which sits at the top of step 1's band. The spread reflects item 4: a clean row
+unifier comes in at the low end, a reworked one defines the high end.
+
 ### Caveats
 
 These figures assume the spec is treated as fixed rather than redesigned
