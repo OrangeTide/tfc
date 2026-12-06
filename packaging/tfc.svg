@@ -1,14 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
   <rect x="16" y="16" width="224" height="224" rx="36" ry="36" fill="#1e2228"/>
-  <rect x="16" y="16" width="224" height="48" rx="36" ry="36" fill="#2b313a"/>
-  <rect x="16" y="40" width="224" height="24" fill="#2b313a"/>
-  <circle cx="44" cy="40" r="8" fill="#ff5f56"/>
-  <circle cx="72" cy="40" r="8" fill="#ffbd2e"/>
-  <circle cx="100" cy="40" r="8" fill="#27c93f"/>
-  <polyline points="56,104 96,136 56,168" fill="none" stroke="#27c93f"
-      stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
-  <rect x="116" y="156" width="68" height="16" rx="4" ry="4" fill="#27c93f"/>
-  <text x="128" y="214" font-family="monospace, sans-serif" font-size="34"
-      font-weight="700" fill="#8a93a2" text-anchor="middle">tfc</text>
+  <rect x="16" y="16" width="224" height="40" rx="36" ry="36" fill="#2b313a"/>
+  <rect x="16" y="34" width="224" height="22" fill="#2b313a"/>
+  <circle cx="40" cy="36" r="7" fill="#ff5f56"/>
+  <circle cx="64" cy="36" r="7" fill="#ffbd2e"/>
+  <circle cx="88" cy="36" r="7" fill="#27c93f"/>
+  <text x="128" y="162" font-family="monospace, sans-serif" font-size="112"
+      font-weight="700" fill="#e6e9ef" text-anchor="middle" letter-spacing="2">TFC</text>
+  <text x="128" y="214" font-family="monospace, sans-serif" font-size="44"
+      font-weight="700" fill="#27c93f" text-anchor="middle">&gt;_</text>
 </svg>
