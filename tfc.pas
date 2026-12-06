@@ -5078,25 +5078,51 @@ end;
    (so it keeps accepting the full Int64 range and its sign rules); other bases
    accept an optional leading sign and digits valid in that base, case
    insensitive. Returns False when the token is not an integer in this base. *)
+(* Parse an integer literal. Digits are read in the given base, case
+   insensitive. A base-override prefix sets the base for this number regardless
+   of BASE: # decimal, $ hex, % binary (Forth 2012). An optional sign may come
+   before or after the prefix. Returns False when the token is not an integer. *)
 function TryParseIntInBase(const Token: ShortString; Base: Integer; out Val: Int64): Boolean;
 var
-  i, start, d: Integer;
-  neg: Boolean;
+  i, start, d, eff: Integer;
+  neg, hadSign, hadPrefix: Boolean;
   acc: Int64;
   c: Char;
 begin
   if (Base < 2) or (Base > 36) then Base := 10;
-  if Base = 10 then Exit(TryStrToInt64(Token, Val));
-
   if Token = '' then Exit(False);
+
   start := 1;
   neg := False;
-  if (Token[1] = '-') or (Token[1] = '+') then
+  hadSign := False;
+  if (Token[start] = '-') or (Token[start] = '+') then
   begin
-    neg := Token[1] = '-';
-    start := 2;
+    neg := Token[start] = '-';
+    hadSign := True;
+    Inc(start);
   end;
-  if start > Length(Token) then Exit(False);   (* a lone sign is not a number *)
+
+  eff := Base;
+  hadPrefix := False;
+  if start <= Length(Token) then
+  begin
+    case Token[start] of
+      '#': begin eff := 10; hadPrefix := True; end;
+      '$': begin eff := 16; hadPrefix := True; end;
+      '%': begin eff := 2;  hadPrefix := True; end;
+    end;
+    if hadPrefix then Inc(start);
+  end;
+
+  (* A sign is allowed after the prefix too, as in $-FF, if not already given. *)
+  if hadPrefix and (not hadSign) and (start <= Length(Token))
+     and ((Token[start] = '-') or (Token[start] = '+')) then
+  begin
+    neg := Token[start] = '-';
+    Inc(start);
+  end;
+
+  if start > Length(Token) then Exit(False);   (* nothing but a sign and/or prefix *)
 
   acc := 0;
   for i := start to Length(Token) do
@@ -5105,8 +5131,8 @@ begin
     if (c >= '0') and (c <= '9') then d := Ord(c) - Ord('0')
     else if (c >= 'A') and (c <= 'Z') then d := Ord(c) - Ord('A') + 10
     else Exit(False);
-    if d >= Base then Exit(False);
-    acc := acc * Base + d;
+    if d >= eff then Exit(False);
+    acc := acc * eff + d;
   end;
   if neg then acc := -acc;
   Val := acc;

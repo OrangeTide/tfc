@@ -182,6 +182,17 @@ BASE     ( -- addr )   the radix variable; read with @, set with !
 Any radix from 2 to 36 is allowed; `36 BASE !` is the same as any other
 setting, and digits above 9 use the letters `A` to `Z`.
 
+A single number can override the base with a prefix, regardless of `BASE`:
+`#` decimal, `$` hex, `%` binary (as in Forth 2012). A sign may come before or
+after the prefix. Prefixes work in literals and in `>INT`.
+
+```
+$FF .      \ 255
+%1010 .    \ 10
+#255 .     \ 255
+-$10 .     \ -16
+```
+
 ```
 HEX FF .          \ prints FF   (the literal FF is 255, shown in hex)
 255 HEX . DECIMAL \ prints FF   (255 entered in decimal, shown in hex)

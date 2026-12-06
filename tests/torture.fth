@@ -438,6 +438,13 @@ T: MABS DUP 0 < MIF 0 SWAP - MTHEN T;
 "base-toint-hex" . HEX "FF" >INT DECIMAL 255 ?=
 "base-toint-bin" . BINARY "1010" >INT DECIMAL 10 ?=
 "base-roundtrip" . 255 HEX >STR >INT DECIMAL 255 ?=
+"prefix-hex" . $FF 255 ?=
+"prefix-bin" . %1010 10 ?=
+"prefix-dec" . #255 255 ?=
+"prefix-neg" . -$10 -16 ?=
+"prefix-sign-after" . $-10 -16 ?=
+"prefix-override" . HEX $FF DECIMAL 255 ?=
+"prefix-toint" . "$FF" >INT 255 ?=
 DECIMAL
 
 \ --- CONSTANT / VALUE / TO ---

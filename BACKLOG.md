@@ -143,10 +143,10 @@ calculator.
    `U.R ( u width -- )`, right-justified in the current base. Covered by the
    base-* torture tests. Still open: pictured numeric output (`<# # #> HOLD
    SIGN`), kept as a lower-priority follow-on since first-class strings and
-   `>STR` cover most string building. Also noted: in decimal mode the integer
-   parser (literals and `>INT` alike) still accepts FPC's `$`/`%`/`&` prefixes,
-   an inherited quirk; Forth-style `#`/`$`/`%` prefixes would be a separate,
-   consistent change across the reader and `>INT`.
+   `>STR` cover most string building. Number prefixes are now implemented:
+   `#` decimal, `$` hex, `%` binary (Forth 2012), with a sign allowed before or
+   after the prefix, in both literals and `>INT`. The integer reader no longer
+   delegates to FPC's parser, so its non-standard `&`/`0x` forms are gone.
 
 2. **CONSTANT, VALUE, TO.** **Done.** `CONSTANT` and `VALUE` store a captured
    value (any type) in a `New(PForthValue)` cell and push a clone of it at
