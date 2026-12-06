@@ -97,6 +97,8 @@ MOD ( a b -- a%b )
 =  ( a b -- flag )     equal (works across types; unlike types compare unequal)
 <  ( a b -- flag )     less than
 >  ( a b -- flag )     greater than
+LSHIFT ( x n -- x<<n ) shift left by n bits
+RSHIFT ( x n -- x>>n ) shift right by n bits, zero-filled (logical)
 ```
 
 `"val=" 42 +` gives `"val=42"`, and `"x" "y" +` gives `"xy"`.
@@ -445,8 +447,7 @@ ANSWER .              \ 42
 0 SCORES @ .          \ 10
 ```
 
-`CREATE` and `DOES>` also work at the top level, but `DOES>` is meant for use
-inside a definition, where the code after it becomes the new word's behavior.
+`CREATE` works at the top level too, but `DOES>` belongs inside a definition.
 
 ### Free-list allocator
 
@@ -481,10 +482,10 @@ aggregates, use objects.
 
 ## Objects
 
-Objects are the lightweight object model. An instance is a first-class handle
-on the stack, held in a value-cell store, so a field may hold any type. Methods
-are generic words that dispatch on the type of the top-of-stack receiver. By
-convention a method or accessor is named with a leading dot.
+An object instance is a first-class handle on the stack, held in a value-cell
+store, so a field may hold any type. Methods are generic words that dispatch on
+the type of the top-of-stack receiver. By convention a method or accessor is
+named with a leading dot.
 
 ### Defining a type
 
@@ -637,8 +638,7 @@ CLOSE-FILE ( handle -- )
 ## Metacompiler
 
 The metacompiler cross-compiles a separate, token-threaded target program into
-its own image and runs it on a small opcode virtual machine. It is the
-tinylang-shaped part of tfc.
+its own image and runs it on a small opcode virtual machine.
 
 ### Defining target words
 
