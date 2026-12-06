@@ -38,8 +38,11 @@ input as a script when it is piped or redirected (no banner or prompts).
 -                  read standard input at this point
 ```
 
-Exit status is 1 if a file is missing or an evaluated line raises an error, 2
-for a bad option, and 0 otherwise.
+Exit status is 1 if a file is missing or an evaluated file or snippet raises an
+error, 2 for a bad option, and 0 otherwise. At an interactive terminal, errors
+are reported and the session continues. A piped script recovers from ordinary
+errors but aborts on an unknown word, so a typo fails the run with status 1
+instead of being skipped.
 
 The REPL prompts with `ok>` when interpreting and `compiling>` while a
 definition is open. Type `BYE` to quit, or send end of input (Ctrl-D). Load a

@@ -1269,6 +1269,12 @@ end;
 
 (* --- File I/O & Script Parsing --- *)
 
+type
+  (* Raised when a token is neither a known word nor a number. Distinguished
+     from other errors so a script run can abort on a typo while still
+     recovering from intentional, caught errors. *)
+  EUnknownWord = class(Exception);
+
 procedure ProcessLine(Line: String); forward;
 procedure RegisterMethod(TypeId: Integer; const Sel: ShortString; Impl: PWord); forward;
 procedure OpFieldGet; forward;
@@ -4788,7 +4794,7 @@ begin
     end;
   end
   else
-    WriteLn('Unknown word: ', Token);
+    raise EUnknownWord.Create('Unknown word: ' + Token);
 end;
 
 procedure ProcessLine(Line: String);
@@ -4933,33 +4939,48 @@ begin
   CurObjType := -1;
 end;
 
-(* Evaluate one line, reporting and recovering from any error. Returns True on
-   success, False if an error was caught. *)
-function RunProtected(const Code: String): Boolean;
+type
+  (* Outcome of evaluating one line: clean, a recoverable error, or an unknown
+     word (a typo), which aborts a script run. *)
+  TRunResult = (rrOk, rrError, rrUnknownWord);
+
+(* Evaluate one line, reporting and recovering from any error. *)
+function RunProtected(const Code: String): TRunResult;
 var
   SavedDSP: Integer;
 begin
   SavedDSP := DSP;
-  Result := True;
+  Result := rrOk;
   try
     ProcessLine(Code);
   except
+    on E: EUnknownWord do
+    begin
+      WriteLn('ERROR: ', E.Message);
+      ResetAfterError(SavedDSP);
+      Result := rrUnknownWord;
+    end;
     on E: Exception do
     begin
       WriteLn('ERROR: ', E.Message);
       ResetAfterError(SavedDSP);
-      Result := False;
+      Result := rrError;
     end;
   end;
 end;
 
 (* Read and evaluate lines from standard input until BYE or end of input.
    ShowPrompt drives the interactive prompt and the blank line after each line;
-   it is off for piped or redirected input so script output stays clean. *)
-procedure RunInputLoop(ShowPrompt: Boolean);
+   it is off for piped or redirected input so script output stays clean. An
+   interactive session (ShowPrompt) reports every error and keeps going. A
+   script (no prompt) recovers from ordinary errors but aborts on an unknown
+   word, so a typo fails the run instead of being skipped. Returns False if the
+   script was aborted by an unknown word. *)
+function RunInputLoop(ShowPrompt: Boolean): Boolean;
 var
   InputLine: String;
 begin
+  Result := True;
   while True do
   begin
     if ShowPrompt then
@@ -4975,7 +4996,11 @@ begin
     end;
     ReadLn(InputLine);
     if UpperCase(Trim(InputLine)) = 'BYE' then Break;
-    RunProtected(InputLine);
+    if (RunProtected(InputLine) = rrUnknownWord) and (not ShowPrompt) then
+    begin
+      Result := False;          (* script: a typo aborts the run *)
+      Break;
+    end;
     if ShowPrompt then WriteLn;
   end;
 end;
@@ -5102,10 +5127,12 @@ begin
   begin
     if Actions[ai].IsEval then
     begin
-      if not RunProtected(Actions[ai].Text) then Ok := False;
+      if RunProtected(Actions[ai].Text) <> rrOk then Ok := False;
     end
     else if Actions[ai].Text = '-' then
-      RunInputLoop(False)
+    begin
+      if not RunInputLoop(False) then Ok := False;
+    end
     else
     begin
       try
@@ -5132,13 +5159,15 @@ begin
   end
   else if StdinIsTTY or ForceInteractive then
   begin
-    (* Interactive terminal: the REPL, with prompts and banner. *)
+    (* Interactive terminal: the REPL, with prompts and banner. It recovers
+       from errors and always exits cleanly, so its result is ignored. *)
     if not Quiet then PrintBanner;
     RunInputLoop(True);
   end
   else
-    (* Piped or redirected input with no arguments: a clean script run. *)
-    RunInputLoop(False);
+    (* Piped or redirected input with no arguments: a clean script run that
+       aborts with a non-zero status on the first error. *)
+    if not RunInputLoop(False) then Ok := False;
 
   if not Ok then Halt(1);
 end.

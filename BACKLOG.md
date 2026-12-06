@@ -179,9 +179,9 @@ input. With no file or `-e`, tfc runs the REPL at a terminal and a clean script
 (no banner or prompts) when input is piped. Interactive detection uses `IsATTY`
 (unit `termio`) on Unix and `GetFileType`/`GetStdHandle` on Windows. Exit status
 is 1 on a missing file or an evaluated error, 2 on a bad option. The EOF spin is
-fixed. One limit kept out of scope: an unknown word prints "Unknown word" and
-continues rather than raising, so a typo in `-e` or a script does not set a
-non-zero exit status.
+fixed. An unknown word now raises `EUnknownWord`: a piped script or a file
+argument aborts on a typo with status 1, while an interactive session and
+ordinary (caught) errors still recover and continue.
 
 Original state and design follow.
 
