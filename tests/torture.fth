@@ -465,6 +465,22 @@ VARIABLE TPV
 : TCMOVE HERE 8 ALLOT HERE 8 ALLOT { s d } s 8 90 FILL s d 8 CMOVE d CELL+ C@ ;
 "cmove" . TCMOVE 90 ?=
 
+\ --- DEFER / IS ---
+: THELLO 111 ;
+: TWORLD 222 ;
+DEFER TGREET
+' THELLO IS TGREET
+"defer-is" . TGREET 111 ?=
+' TWORLD IS TGREET
+"defer-rebind" . TGREET 222 ?=
+: TCALLGREET TGREET 1 + ;
+' THELLO IS TGREET
+"defer-compiled" . TCALLGREET 112 ?=
+: TINSTALL IS TGREET ;
+' TWORLD TINSTALL
+"defer-is-compile" . TGREET 222 ?=
+"defer-quotation" . [: 777 ;] IS TGREET TGREET 777 ?=
+
 "TORTURE-COMPLETE" .
 .S
 BYE

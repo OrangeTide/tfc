@@ -165,13 +165,17 @@ calculator.
    `FIELD`, not `addr n +`. Widening `+`/`-` to address arithmetic was left out
    of scope. Covered by the +!/cells/cell-plus/fill/move/cmove torture tests.
 
-4. **DEFER / IS (vectored execution).** A `DEFER NAME` creates a word whose
-   behavior is set later with `' WORD IS NAME`. tfc can emulate this today with
-   a `VARIABLE` holding an xt plus `@ EXECUTE`, but `DEFER` / `IS` is cleaner and
-   is the idiom behind hooks and late binding: a base definition installs a
-   no-op, and a later definition overrides it without the first having to name
-   the second. Medium value; natural once execution tokens exist (we already
-   have `'`, `EXECUTE`, `[: ;]`).
+4. **DEFER / IS (vectored execution).** **Done.** `DEFER NAME` creates a word
+   whose cell holds an xt (an `ftCodeAddr`, nil until set); its runtime pushes
+   that xt and runs `EXECUTE`. `IS NAME ( xt -- )` stores the xt, and like `TO`
+   it is immediate: it stores now at the top level and compiles a deferred store
+   (reusing the `(TO)` primitive) inside a definition, so a word can install a
+   handler from an xt on the stack. Running an unset deferred word raises, and
+   `IS` on a non-`DEFER` is rejected. A deferred word compiled into a definition
+   is late-bound. Covered by the defer-* torture tests and the `tests/defer.fth`
+   negative fixture. Note: there is still no `[']`, so compiling a fixed target
+   into a definition uses a quotation (`[: ;]`) or a run-time xt; a host `[']`
+   would be a small, separate addition.
 
 5. **CREATE / DOES>.** Already noted above under the Longer-term list. The
    review reinforces it: real programs reach for user-defined defining words

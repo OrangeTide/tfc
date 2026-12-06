@@ -4758,6 +4758,66 @@ begin
   end;
 end;
 
+(* Runtime of a DEFER word: execute the currently assigned xt. The xt is held
+   in the word's cell as an ftCodeAddr; a nil one means it was never set. *)
+procedure OpDeferRuntime;
+var
+  p: PForthValue;
+begin
+  p := PForthValue(W^.Param);
+  if (p = nil) or (p^.VType <> ftCodeAddr) or (p^.CodeAddr = nil) then
+    raise Exception.Create('deferred word ' + W^.Name + ' is not set');
+  PushD(CloneValue(p^));
+  OpExecute;
+end;
+
+procedure OpDefer; (* DEFER <name> ( -- ) create an unset deferred word *)
+var
+  Name: ShortString;
+  p: PForthValue;
+  w: PWord;
+begin
+  if State = 1 then raise Exception.Create('DEFER cannot be used in compile mode');
+  Name := NextRawToken;
+  if Name = '' then raise Exception.Create('DEFER: expected a name');
+  New(p);
+  p^.VType := ftCodeAddr;
+  p^.CodeAddr := nil;         (* unset until IS *)
+  w := AddWord(Name, @OpDeferRuntime);
+  w^.Param := p;
+end;
+
+procedure OpIs; (* IS <name> ( xt -- ) point a deferred word at xt; immediate *)
+var
+  Name: ShortString;
+  w: PWord;
+  p: PForthValue;
+  v: TForthValue;
+begin
+  Name := NextRawToken;
+  if Name = '' then raise Exception.Create('IS: expected a name');
+  w := FindWord(Name);
+  if (w = nil) or (w^.Code <> TWordProc(@OpDeferRuntime)) then
+    raise Exception.Create('IS: ' + Name + ' is not a deferred word');
+  p := PForthValue(w^.Param);
+  if State = 0 then
+  begin
+    v := PopD;
+    if v.VType <> ftCodeAddr then
+    begin
+      FreeValue(v);
+      raise Exception.Create('IS requires an execution token');
+    end;
+    FreeValue(p^);
+    p^ := v;
+  end
+  else
+  begin
+    CompileBuffer[CompilePtr] := pStoreToValue; Inc(CompilePtr);
+    CompileBuffer[CompilePtr] := PWord(p); Inc(CompilePtr);
+  end;
+end;
+
 (* --- Dictionary Initialization --- *)
 
 procedure InitDictionary;
@@ -4932,6 +4992,10 @@ begin
   AddWord('VALUE', @OpValue);
   AddWord('TO', @OpTo, True);
   pStoreToValue := AddWord('(TO)', @OpStoreToValue);
+
+  (* Deferred (vectored) words *)
+  AddWord('DEFER', @OpDefer);
+  AddWord('IS', @OpIs, True);
 
   (* Byte-heap block operations and address arithmetic *)
   AddWord('CELL+', @OpCellPlus);

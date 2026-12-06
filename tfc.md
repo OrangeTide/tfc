@@ -332,6 +332,38 @@ THROW   ( n -- )           raise; unwinds to the nearest CATCH
 ' GOOD CATCH .         \ 0
 ```
 
+`CATCH` only catches an explicit `THROW`. A built-in error, such as division by
+zero or running an unset deferred word, is reported at the top level and is not
+returned as a code.
+
+## Deferred words
+
+`DEFER` names a word whose behavior is set later with `IS`. The deferred word
+runs whatever execution token it currently holds, so a definition can call it
+before the target is chosen. This is the tool for hooks and late binding.
+
+```
+DEFER GREET
+: HELLO 111 ;
+' HELLO IS GREET
+GREET .                \ 111
+[: 999 ;] IS GREET     \ rebind to a quotation
+GREET .                \ 999
+```
+
+`IS <name> ( xt -- )` points the deferred word at an execution token. It works
+at the top level and inside a definition, where it compiles a store, so a word
+can install a handler from an xt on the stack:
+
+```
+: INSTALL IS GREET ;
+' HELLO INSTALL
+```
+
+Running a deferred word before `IS` sets it is an error, and `IS` is rejected on
+a word that is not a `DEFER`. There is no `[']`, so to compile a fixed target
+into a definition use a quotation (`[: ... ;]`) or pass the xt at run time.
+
 ## Memory
 
 ### Byte heap

@@ -79,6 +79,18 @@ if ! echo "$SEAL" | grep -q 'SEALED-SURVIVED'; then
   STATUS=1
 fi
 
+# Negative test: executing a deferred word before IS sets it must be rejected,
+# and the interpreter must recover.
+DEF=$("$TFC" < "$DIR/defer.fth")
+if ! echo "$DEF" | grep -q 'is not set'; then
+  echo "CHECK FAILED: an unset deferred word was not rejected" >&2
+  STATUS=1
+fi
+if ! echo "$DEF" | grep -q 'DEFER-SURVIVED'; then
+  echo "CHECK FAILED: interpreter did not recover after an unset deferred word" >&2
+  STATUS=1
+fi
+
 if [ "$STATUS" -eq 0 ]; then
   echo "CHECK PASSED"
 fi
