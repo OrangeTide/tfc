@@ -68,8 +68,10 @@ Base types:
 - `Bool`: a distinct boolean type. Comparisons produce `Bool`, and `IF`
   consumes `Bool`. v2 does not reuse integers as flags.
 - `String`: an immutable string value.
-- `Addr`: a typed memory address, where needed for the object store and raw
-  memory words.
+- `Addr a`: a memory address pointing at an element of type `a`, parametric over
+  that element type, so `Addr Int` and `Addr COORD` are distinct. The element
+  type drives pointer arithmetic and dereference. See Typed addresses and
+  pointer arithmetic.
 
 Compound types:
 
@@ -143,7 +145,79 @@ Arithmetic is overloaded and resolved at compile time by operand types:
 The checker selects the instance from the operand types already on the type
 stack. Mixed `Int` and `Real` operands are a type error until converted with an
 explicit word. String joining is a distinct word (for example `CONCAT`), not an
-overload of `+`, so the numeric operators stay closed over numbers.
+overload of `+`. Beyond numbers, `+` and `-` also carry address instances for
+pointer arithmetic (see Typed addresses and pointer arithmetic); `*`, `/`, and
+`MOD` stay closed over numbers.
+
+## Typed addresses and pointer arithmetic
+
+`Addr a` is parametric over its element type, so the size of one element is known
+at compile time. `+` and `-` are overloaded on addresses to step by whole
+elements, with the step size folded into the emitted code. This gives C-style
+pointer arithmetic: a byte pointer, a cell pointer, and a record pointer each
+advance to the next element of their own kind, and nothing carries a runtime
+stride.
+
+The instances added to the arithmetic set:
+
+```
++  : ( R (Addr a) Int      -- R (Addr a) )     \ base + index * sizeof a
++  : ( R Int (Addr a)      -- R (Addr a) )     \ commutative
+-  : ( R (Addr a) Int      -- R (Addr a) )     \ step back
+-  : ( R (Addr a) (Addr a) -- R Int )          \ difference / sizeof a
+```
+
+`sizeof a` is a compile-time constant. Base types have fixed sizes, and a record
+or object type already carries a computed layout, so its size is known when the
+checker resolves the operator. The code generator bakes `* sizeof a` into the
+instruction stream, so the runtime pointer is a plain address and the scale
+costs nothing. Pointer difference requires the two element types to unify, so
+subtracting unrelated pointers is a type error rather than a silent result.
+
+Dereference is typed from the same source:
+
+```
+@  : ( R (Addr a)   -- R a )
+!  : ( R a (Addr a) -- R   )
+```
+
+so `p 3 + @` reads the fourth element as an `a`, and both the stride and the
+result type come from the one element type. This is the gain over v1, where `@`
+can only return a bare integer and an address keeps no element type once it
+leaves the stack.
+
+A raw, byte-granular pointer is `Addr Byte`, element size 1, the escape hatch for
+low-level work, with `C@` and `C!` reading and writing through it. Whether `Byte`
+is a first-class value type or only an address element is an open question; the
+memory words need it only as an element.
+
+Stepping a typed pointer from an aligned base stays aligned, since each step is a
+whole multiple of the element size. Raw `Addr Byte` arithmetic can produce an
+unaligned address, so typed `@` and `!` either require alignment or the VM
+performs an unaligned access. This is settled with the memory model.
+
+This is the scaled-index or autoincrement addressing mode of a CISC core, moved
+to compile time. The scale lives in the instruction, the way `(A0)+` or
+`[eax+ecx*4]` encode it, not in the pointer value. It reuses machinery the plan
+already needs: the parametric element type and the unifier (phase 1), and
+overload resolution for arithmetic (phase 5). The only new work is the per-type
+size constant and the two dereference signatures.
+
+Relation to v1: v1 keeps addresses untyped and byte-granular, and its `+` does
+not accept an address at all, so stepping uses `CELL+` or a record `FIELD`. The
+scaled, typed form is a v2-only feature, because it depends on the element type
+being known at compile time. A dynamic v1 version would lose the element type the
+moment a pointer is stored, so it is not attempted there.
+
+Decisions this section fixes:
+
+- Only `+` and `-` take address instances. `*`, `/`, and `MOD` stay closed over
+  numbers.
+- Scaling on a typed pointer is implicit, since it is type checked and costs
+  nothing at runtime. Raw byte work stays explicit through `Addr Byte` and
+  `C@` / `C!`.
+- Pointer difference is measured in elements, not bytes, and demands matching
+  element types.
 
 ## Records and objects
 
@@ -247,7 +321,9 @@ Kept with row-polymorphic effects:
   across the transfer within a definition.
 - Arithmetic and comparison `+ - * / MOD = < > <= >= <>`, overloaded and
   resolved at compile time. Comparisons produce `Bool`.
-- Typed memory and object words, conversions `>INT >REAL >STR`, string words
+- Typed memory and object words. `@` and `!` are typed over `Addr a`, and `+`
+  and `-` gain address instances for pointer arithmetic (see Typed addresses and
+  pointer arithmetic). Conversions `>INT >REAL >STR`, string words
   `STRLEN CONCAT SUBSTR`.
 - Control flow `IF ELSE THEN`, loops, locals, records, quotations, `RECURSE`
   (with a required effect annotation).
