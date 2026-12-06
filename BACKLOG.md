@@ -124,6 +124,103 @@ tinylang-shaped part of tfc (small opcode VM, cross-compile, image, TSEE).
   Intricate in a direct-threaded engine; worth it only if we want several more
   defining words.
 
+## Classic Forth words tfc is missing
+
+A review of how ordinary ANS/traditional Forth programs are written turned up a
+set of standard words that tfc does not provide. None are exotic; they are the
+everyday vocabulary a Forth programmer expects. Ranked by value to tfc as a
+calculator.
+
+1. **Number bases and formatted output.** tfc has no `BASE`, `HEX`, `DECIMAL`,
+   no right-justified `.R` / `U.R`, and no pictured numeric output
+   (`<# # #> HOLD SIGN`). Integers print in decimal only, through `.` and
+   `>STR`. For a calculator this is the largest gap: no hex or binary display,
+   no zero-padded or column-aligned numbers. Plan: add `BASE` (a variable),
+   `HEX` / `DECIMAL` (and likely `BINARY` / `OCTAL`) affecting `.`, `>STR`, and
+   integer literal parsing, plus `.R ( n width -- )` and `U.R`. Pictured output
+   is a lower-priority follow-on, since first-class strings and `>STR` already
+   cover most string building. Real and Double printing stay decimal; base
+   applies to Integer and Double.
+
+2. **CONSTANT, VALUE, TO.** tfc has `VARIABLE` and `BUFFER:` but no host-level
+   `CONSTANT`, which is a surprising omission for a Forth. `VALUE` / `TO` give a
+   named mutable scalar without the `@` / `!` dance (`0 VALUE N  5 TO N  N .`).
+   Both are small additions. `CONSTANT` is a defining word that compiles a push
+   of a captured value; `VALUE` is the same with a `TO`-settable cell.
+
+3. **Memory and utility primitives: `+!`, `FILL`, `MOVE` / `CMOVE`, `CELLS`,
+   `CELL+`.** All are standard and currently absent. `+! ( n addr -- )`,
+   `CELLS ( n -- n*4 )`, and `CELL+ ( addr -- addr+4 )` can go straight into the
+   prelude. `FILL ( addr n byte -- )`, `MOVE`, and `CMOVE` are a few lines of
+   Pascal each over the byte heap. Low effort, and they make byte-heap and array
+   code read like normal Forth instead of open-coding the cell size (4).
+
+4. **DEFER / IS (vectored execution).** A `DEFER NAME` creates a word whose
+   behavior is set later with `' WORD IS NAME`. tfc can emulate this today with
+   a `VARIABLE` holding an xt plus `@ EXECUTE`, but `DEFER` / `IS` is cleaner and
+   is the idiom behind hooks and late binding: a base definition installs a
+   no-op, and a later definition overrides it without the first having to name
+   the second. Medium value; natural once execution tokens exist (we already
+   have `'`, `EXECUTE`, `[: ;]`).
+
+5. **CREATE / DOES>.** Already noted above under the Longer-term list. The
+   review reinforces it: real programs reach for user-defined defining words
+   routinely (counted buffers, tables, enumerations), which `CREATE ... DOES>`
+   is the canonical mechanism for. The trade-off is unchanged, it is intricate
+   in a direct-threaded engine, so it stays worthwhile only if items 1 to 4 lead
+   us to want several more defining words in the prelude rather than in Pascal.
+
+### Command-line handling
+
+tfc has no argument handling at all. It never reads `ParamStr`/`ParamCount`; it
+always prints the banner and always runs the interactive REPL, reading lines
+from standard input. Two consequences:
+
+- The documented `./tfc < file.fth` only works if the file ends in `BYE`. The
+  REPL loop has no end-of-input guard, so at EOF `ReadLn` returns empty lines
+  forever and the process spins, printing `ok>` endlessly (confirmed: a piped
+  script without `BYE` hangs). This is really a bug, and the fix belongs with
+  the CLI work.
+- The banner and `ok>` / `compiling>` prompts are printed even when input is
+  piped, polluting script output.
+
+Proposed design, kept to Forth and Unix convention and deliberately small:
+
+- **Positional file arguments.** `./tfc a.fth b.fth` loads each file in order
+  through the existing `INCLUDE` path, then exits. This replaces the `< file`
+  idiom and sidesteps the EOF loop. A lone `-` means "read standard input here".
+- **`-e "words"` (`--eval`), repeatable.** Evaluate a string of Forth, in order
+  with any file arguments. Good for one-liners and for scripting tfc from a
+  shell.
+- **`-i` (`--interactive`).** After loading files and evals, drop into the REPL
+  instead of exiting (like `python -i`). Without it, a run that was given files
+  or `-e` exits when they finish.
+- **`-q` (`--quiet`).** Suppress the startup banner.
+- **`--version`, `--help`.** Print and exit.
+- **`--`** ends option parsing; everything after is a filename.
+- **Default behavior with no file or `-e` arguments:** if standard input is an
+  interactive terminal, run the REPL as today; if standard input is redirected
+  (a pipe or file), read it as a script to EOF, suppress the banner and prompts,
+  and exit cleanly. This is the EOF-loop fix.
+
+Implementation notes (Free Pascal):
+
+- Arguments: `ParamCount` / `ParamStr(i)`, parsed in a small loop before the
+  main entry; files and evals go through the same `ProcessLine` path the REPL
+  uses.
+- EOF: guard the input loop with `Eof(Input)` (or test the `ReadLn` result) and
+  break, so redirected input terminates.
+- Interactive detection is the one portability wrinkle. FPC exposes `IsATTY` on
+  Unix (unit `termio`), while Windows needs `GetFileType` / `IsConsole`. Confirm
+  the exact cross-platform shim before relying on it; if it proves fiddly, fall
+  back to making script-vs-interactive explicit through the flags above (treat
+  non-interactive as the default whenever files or `-e` are present, and gate
+  banner/prompt on `-q` plus an `-i` opt-in) rather than auto-detecting.
+
+Scope guard: no config files, no environment-variable parsing, no long option
+bundling beyond the above. A calculator wants a clear script mode, a clean REPL
+mode, and a way to pass a file or a snippet.
+
 ## Static typing (tfc v2)
 
 Investigated whether tfc's stack could be typed at compile time. The existing
