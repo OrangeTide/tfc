@@ -160,10 +160,10 @@ calculator.
    `CELL+`.** **Done.** `+! ( n addr -- )` and `CELLS ( n -- n*4 )` are prelude
    words; `CELL+ ( addr -- addr+4 )`, `FILL ( addr n byte -- )`,
    `MOVE ( src dst n -- )` (overlap-safe), and `CMOVE` (low to high) are Pascal
-   over the byte heap, taking a data address or an integer base. Note: `+` still
-   does not accept an address operand, so byte stepping uses `CELL+` or a record
-   `FIELD`, not `addr n +`. Widening `+`/`-` to address arithmetic was left out
-   of scope. Covered by the +!/cells/cell-plus/fill/move/cmove torture tests.
+   over the byte heap, taking a data address or an integer base. `+` and `-` now
+   do byte address arithmetic: address plus or minus an integer is an address,
+   and address minus address is the byte distance. Covered by the
+   +!/cells/cell-plus/fill/move/cmove and addr-plus/diff/minus torture tests.
 
 4. **DEFER / IS (vectored execution).** **Done.** `DEFER NAME` creates a word
    whose cell holds an xt (an `ftCodeAddr`, nil until set); its runtime pushes

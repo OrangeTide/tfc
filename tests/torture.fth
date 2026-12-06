@@ -471,6 +471,12 @@ VARIABLE TPV
 "move" . TMOVE 7 ?=
 : TCMOVE HERE 8 ALLOT HERE 8 ALLOT { s d } s 8 90 FILL s d 8 CMOVE d CELL+ C@ ;
 "cmove" . TCMOVE 90 ?=
+: TADDROFF HERE 8 ALLOT { b } 65 b 3 + C! b 3 + C@ ;
+"addr-plus" . TADDROFF 65 ?=
+: TADDRDIFF HERE 8 ALLOT { b } b 5 + b - ;
+"addr-diff" . TADDRDIFF 5 ?=
+: TADDRBACK HERE 8 ALLOT { b } b 4 + 1 - b - ;
+"addr-minus" . TADDRBACK 3 ?=
 
 \ --- DEFER / IS ---
 : THELLO 111 ;

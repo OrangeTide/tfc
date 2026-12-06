@@ -864,6 +864,19 @@ begin
     Exit;
   end;
 
+  (* Address arithmetic: an address plus an integer offset is an address.
+     Offsets are in bytes; step by element with CELL+ or a record FIELD. *)
+  if (v1.VType = ftDataAddr) and (v2.VType = ftInteger) then
+  begin
+    PushD(MakeDataAddr(v1.DataAddr + v2.IntVal));
+    Exit;
+  end;
+  if (v1.VType = ftInteger) and (v2.VType = ftDataAddr) then
+  begin
+    PushD(MakeDataAddr(v2.DataAddr + v1.IntVal));
+    Exit;
+  end;
+
   PushD(NumericBinary(v1, v2, noAdd, '+'));
 end;
 
@@ -872,6 +885,20 @@ var
   v1, v2: TForthValue;
 begin
   v2 := PopD; v1 := PopD;
+
+  (* Address minus integer is an address; address minus address is the byte
+     distance between them. *)
+  if (v1.VType = ftDataAddr) and (v2.VType = ftInteger) then
+  begin
+    PushD(MakeDataAddr(v1.DataAddr - v2.IntVal));
+    Exit;
+  end;
+  if (v1.VType = ftDataAddr) and (v2.VType = ftDataAddr) then
+  begin
+    PushD(MakeInt(v1.DataAddr - v2.DataAddr));
+    Exit;
+  end;
+
   PushD(NumericBinary(v1, v2, noSub, '-'));
 end;
 

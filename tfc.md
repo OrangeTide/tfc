@@ -401,9 +401,10 @@ MOVE  ( src dst n -- )    copy n bytes, overlap-safe
 CMOVE ( src dst n -- )    copy n bytes, low to high
 ```
 
-`!` and `@` move integers; use `F!` and `F@` for arrays of reals. Step an
-address by a cell with `CELL+` (or by a named offset with a record `FIELD`);
-plain `+` does not operate on addresses.
+`!` and `@` move integers; use `F!` and `F@` for arrays of reals. Addresses
+support byte arithmetic: an address plus or minus an integer is an address (the
+offset is in bytes), and one address minus another is the byte distance between
+them. `CELL+` steps by a cell, and a record `FIELD` steps by a named offset.
 
 ### Named heap variables
 
