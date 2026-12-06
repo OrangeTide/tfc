@@ -4914,6 +4914,9 @@ begin
   while True do
   begin
     if State = 0 then Write('ok> ') else Write('compiling> ');
+    (* End of input (piped script ends, or Ctrl-D at the terminal): stop
+       cleanly instead of spinning on empty reads forever. *)
+    if Eof(Input) then begin WriteLn; Break; end;
     ReadLn(InputLine);
     if UpperCase(Trim(InputLine)) = 'BYE' then Break;
 
