@@ -131,16 +131,16 @@ set of standard words that tfc does not provide. None are exotic; they are the
 everyday vocabulary a Forth programmer expects. Ranked by value to tfc as a
 calculator.
 
-1. **Number bases and formatted output.** tfc has no `BASE`, `HEX`, `DECIMAL`,
-   no right-justified `.R` / `U.R`, and no pictured numeric output
-   (`<# # #> HOLD SIGN`). Integers print in decimal only, through `.` and
-   `>STR`. For a calculator this is the largest gap: no hex or binary display,
-   no zero-padded or column-aligned numbers. Plan: add `BASE` (a variable),
-   `HEX` / `DECIMAL` (and likely `BINARY` / `OCTAL`) affecting `.`, `>STR`, and
-   integer literal parsing, plus `.R ( n width -- )` and `U.R`. Pictured output
-   is a lower-priority follow-on, since first-class strings and `>STR` already
-   cover most string building. Real and Double printing stay decimal; base
-   applies to Integer and Double.
+1. **Number bases and formatted output.** **Done (except pictured output).**
+   `BASE` is a heap variable (radix 2 to 36, decimal at startup); `DECIMAL`,
+   `HEX`, `BINARY`, and `OCTAL` are prelude words that store into it. The base
+   drives `.`, `.S`, `>STR`, and integer literal parsing (`IntToBase` /
+   `TryParseIntInBase`), and applies to Integer and Double. Real printing stays
+   decimal, and `>INT` / `>REAL` / the hex dumps are left base-independent.
+   Added `.R ( n width -- )` and `U.R ( u width -- )`, right-justified in the
+   current base. Covered by the base-* torture tests. Still open: pictured
+   numeric output (`<# # #> HOLD SIGN`), kept as a lower-priority follow-on
+   since first-class strings and `>STR` cover most string building.
 
 2. **CONSTANT, VALUE, TO.** tfc has `VARIABLE` and `BUFFER:` but no host-level
    `CONSTANT`, which is a surprising omission for a Forth. `VALUE` / `TO` give a

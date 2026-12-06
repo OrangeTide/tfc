@@ -271,6 +271,10 @@ var
   Heap: array[0..HEAP_SIZE - 1] of Byte;
   HeapPtr: Integer = 0;
 
+  (* Heap address of the BASE variable (the number radix). Set at startup; -1
+     until then, which reads as decimal. *)
+  BaseVarAddr: Integer = -1;
+
   (* Text editor line buffer *)
   EdBuffer: TEditorBuffer;
 
@@ -713,11 +717,52 @@ begin
 end;
 
 (* Render any value as text, used by + (concatenation), >STR, . and .S *)
+(* The current number radix, read from the BASE variable and clamped to the
+   supported range. Defaults to decimal. *)
+function CurrentBase: Integer;
+begin
+  if BaseVarAddr < 0 then Exit(10);
+  Result := PInteger(@Heap[BaseVarAddr])^;
+  if (Result < 2) or (Result > 36) then Result := 10;
+end;
+
+const
+  BASE_DIGITS: array[0..35] of Char = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
+(* Format an unsigned magnitude in the given base (2..36). *)
+function UIntToBase(Value: QWord; Base: Integer): ShortString;
+begin
+  if (Base < 2) or (Base > 36) then Base := 10;
+  if Value = 0 then Exit('0');
+  Result := '';
+  while Value > 0 do
+  begin
+    Result := BASE_DIGITS[Value mod QWord(Base)] + Result;
+    Value := Value div QWord(Base);
+  end;
+end;
+
+(* Format a signed integer in the given base. Base 10 keeps the standard
+   formatting; other bases use uppercase digits with a leading minus. *)
+function IntToBase(Value: Int64; Base: Integer): ShortString;
+var
+  u: QWord;
+  neg: Boolean;
+begin
+  if (Base < 2) or (Base > 36) then Base := 10;
+  if Base = 10 then Exit(IntToStr(Value));
+  neg := Value < 0;
+  u := QWord(Value);
+  if neg then u := (not u) + 1;   (* magnitude via two's complement, no overflow *)
+  Result := UIntToBase(u, Base);
+  if neg then Result := '-' + Result;
+end;
+
 function ValueToString(const v: TForthValue): ShortString;
 begin
   case v.VType of
-    ftInteger:  Result := IntToStr(v.IntVal);
-    ftDouble:   Result := IntToStr(v.DIntVal);
+    ftInteger:  Result := IntToBase(v.IntVal, CurrentBase);
+    ftDouble:   Result := IntToBase(v.DIntVal, CurrentBase);
     ftReal:     Result := FloatToStr(v.RealVal);
     ftString:   if v.StrPtr <> nil then Result := v.StrPtr^ else Result := '';
     ftDataAddr: Result := '$' + IntToHex(v.DataAddr, 4);
@@ -1143,8 +1188,8 @@ var
 begin
   v := PopD;
   case v.VType of
-    ftInteger: Write(v.IntVal, ' ');
-    ftDouble:  Write(v.DIntVal, ' ');
+    ftInteger: Write(IntToBase(v.IntVal, CurrentBase), ' ');
+    ftDouble:  Write(IntToBase(v.DIntVal, CurrentBase), ' ');
     ftReal:    Write(v.RealVal:0:4, ' ');
     ftString:  begin if v.StrPtr <> nil then Write(v.StrPtr^); Write(' '); end;
     ftCodeAddr:Write('<code:', PtruInt(v.CodeAddr), '> ');
@@ -1156,6 +1201,67 @@ end;
 procedure OpCR;
 begin
   WriteLn;
+end;
+
+(* Pad a formatted number on the left to at least Width columns and print it,
+   with no trailing space. Shared by .R and U.R. *)
+procedure WritePadded(const s: ShortString; Width: Integer);
+var
+  pad: ShortString;
+begin
+  pad := '';
+  while Length(pad) + Length(s) < Width do pad := pad + ' ';
+  Write(pad, s);
+end;
+
+procedure OpDotR; (* ( n width -- ) signed, right-justified in the current base *)
+var
+  vW, vN: TForthValue;
+  s: ShortString;
+begin
+  vW := PopD; vN := PopD;
+  if vW.VType <> ftInteger then
+  begin
+    FreeValue(vN); FreeValue(vW);
+    raise Exception.Create('.R requires an integer width');
+  end;
+  case vN.VType of
+    ftInteger: s := IntToBase(vN.IntVal, CurrentBase);
+    ftDouble:  s := IntToBase(vN.DIntVal, CurrentBase);
+  else
+    begin
+      FreeValue(vN); FreeValue(vW);
+      raise Exception.Create('.R requires an integer value');
+    end;
+  end;
+  WritePadded(s, vW.IntVal);
+  FreeValue(vN); FreeValue(vW);
+end;
+
+procedure OpUDotR; (* ( u width -- ) unsigned, right-justified in the current base *)
+var
+  vW, vN: TForthValue;
+  s: ShortString;
+  u: QWord;
+begin
+  vW := PopD; vN := PopD;
+  if vW.VType <> ftInteger then
+  begin
+    FreeValue(vN); FreeValue(vW);
+    raise Exception.Create('U.R requires an integer width');
+  end;
+  case vN.VType of
+    ftInteger: u := QWord(Cardinal(vN.IntVal));   (* 32-bit value, unsigned *)
+    ftDouble:  u := QWord(vN.DIntVal);
+  else
+    begin
+      FreeValue(vN); FreeValue(vW);
+      raise Exception.Create('U.R requires an integer value');
+    end;
+  end;
+  s := UIntToBase(u, CurrentBase);
+  WritePadded(s, vW.IntVal);
+  FreeValue(vN); FreeValue(vW);
 end;
 
 procedure OpDepth; (* DEPTH ( -- n ) number of items on the data stack *)
@@ -4477,6 +4583,8 @@ end;
 (* --- Dictionary Initialization --- *)
 
 procedure InitDictionary;
+var
+  w: PWord;
 begin
   ForthWordList := CreateWordList('FORTH');
   CurrentWordList := ForthWordList;
@@ -4629,6 +4737,18 @@ begin
   AddWord('.VARS', @OpVars);
   AddWord('VARS', @OpVars);
 
+  (* Number base: BASE is a heap variable holding the radix. HEX/DECIMAL/etc.
+     are prelude words that store into it. Allocate its cell and seed it to 10
+     before the prelude or any number is processed. *)
+  BaseVarAddr := HeapPtr;
+  Inc(HeapPtr, SizeOf(Integer));
+  PInteger(@Heap[BaseVarAddr])^ := 10;
+  w := AddWord('BASE', @OpVarRuntime);
+  w^.Param := Pointer(PtrUInt(BaseVarAddr));
+  RegisterHeapSymbol('BASE', BaseVarAddr, SizeOf(Integer), ftInteger);
+  AddWord('.R', @OpDotR);
+  AddWord('U.R', @OpUDotR);
+
   (* Records *)
   AddWord('STRUCT', @OpStruct);
   AddWord('FIELD', @OpField);
@@ -4677,6 +4797,45 @@ begin
 end;
 
 (* --- Token Processing & Parser --- *)
+
+(* Parse an integer literal in the given base. Base 10 uses the standard parser
+   (so it keeps accepting the full Int64 range and its sign rules); other bases
+   accept an optional leading sign and digits valid in that base, case
+   insensitive. Returns False when the token is not an integer in this base. *)
+function TryParseIntInBase(const Token: ShortString; Base: Integer; out Val: Int64): Boolean;
+var
+  i, start, d: Integer;
+  neg: Boolean;
+  acc: Int64;
+  c: Char;
+begin
+  if (Base < 2) or (Base > 36) then Base := 10;
+  if Base = 10 then Exit(TryStrToInt64(Token, Val));
+
+  if Token = '' then Exit(False);
+  start := 1;
+  neg := False;
+  if (Token[1] = '-') or (Token[1] = '+') then
+  begin
+    neg := Token[1] = '-';
+    start := 2;
+  end;
+  if start > Length(Token) then Exit(False);   (* a lone sign is not a number *)
+
+  acc := 0;
+  for i := start to Length(Token) do
+  begin
+    c := UpCase(Token[i]);
+    if (c >= '0') and (c <= '9') then d := Ord(c) - Ord('0')
+    else if (c >= 'A') and (c <= 'Z') then d := Ord(c) - Ord('A') + 10
+    else Exit(False);
+    if d >= Base then Exit(False);
+    acc := acc * Base + d;
+  end;
+  if neg then acc := -acc;
+  Val := acc;
+  Result := True;
+end;
 
 procedure ProcessToken(Token: ShortString);
 var
@@ -4767,7 +4926,7 @@ begin
       CompileBuffer[CompilePtr] := PWord(ValPtr); Inc(CompilePtr);
     end;
   end
-  else if TryStrToInt64(Token, dVal) then
+  else if TryParseIntInBase(Token, CurrentBase, dVal) then
   begin
     New(ValPtr);
     (* Literals outside 32-bit integer range become double-cell integers. *)
@@ -4866,7 +5025,12 @@ end;
    depending on an external file.  New convenience words belong here, not in a
    new Pascal Op procedure. *)
 const
-  PRELUDE: array[1..20] of ShortString = (
+  PRELUDE: array[1..24] of ShortString = (
+    (* Number radix selectors: store the radix into the BASE variable. *)
+    ': DECIMAL 10 BASE ! ;',
+    ': HEX 16 BASE ! ;',
+    ': BINARY 2 BASE ! ;',
+    ': OCTAL 8 BASE ! ;',
     ': NIP SWAP DROP ;',          (* ( a b -- b ) *)
     ': TUCK SWAP OVER ;',         (* ( a b -- b a b ) *)
     ': 2DROP DROP DROP ;',        (* ( a b -- ) *)

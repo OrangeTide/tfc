@@ -159,7 +159,40 @@ DEPTH  ( -- n )    the number of items on the data stack
 .RTYPES ( -- )     same for the return stack
 WORDS  ( -- )      list the dictionary; WORDS <prefix> filters by next token
 DUMP   ( addr n -- )   hex dump n bytes of the byte heap
+.R     ( n width -- )  print n right-justified in a field of width, signed
+U.R    ( u width -- )  the same, unsigned
 ```
+
+`.R` and `U.R` print in the current base with no trailing space, padding on the
+left with spaces to at least width columns.
+
+## Number base
+
+Integers are read and printed in the current radix, held in the `BASE` variable
+(decimal at startup). The selectors store into it:
+
+```
+DECIMAL  ( -- )    BASE := 10
+HEX      ( -- )    BASE := 16
+BINARY   ( -- )    BASE := 2
+OCTAL    ( -- )    BASE := 8
+BASE     ( -- addr )   the radix variable; read with @, set with !
+```
+
+Any radix from 2 to 36 is allowed; `36 BASE !` is the same as any other
+setting, and digits above 9 use the letters `A` to `Z`.
+
+```
+HEX FF .          \ prints FF   (the literal FF is 255, shown in hex)
+255 HEX . DECIMAL \ prints FF   (255 entered in decimal, shown in hex)
+BINARY 1010 .     \ prints 1010 (ten)
+DECIMAL
+```
+
+The base applies to Integer and Double values, in `.`, `.S`, `>STR`, `.R`,
+`U.R`, and literal parsing. Real numbers always print in decimal. The string
+parsers `>INT` and `>REAL`, and the hex dumps `DUMP` and `.HEAP`, are not
+affected by `BASE`.
 
 ## Defining words
 

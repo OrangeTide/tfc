@@ -426,6 +426,17 @@ T: MABS DUP 0 < MIF 0 SWAP - MTHEN T;
 : LA-MUL 2 IDENTITY 2 IDENTITY .mul { p } 0 0 p m@ 1 1 p m@ + p .destroy ;
 "la-mul" . LA-MUL 2.0 ?=
 
+\ --- Number base (radix) ---
+"base-hex-parse" . HEX FF DECIMAL 255 ?=
+"base-bin-parse" . BINARY 1010 DECIMAL 10 ?=
+"base-oct-parse" . OCTAL 17 DECIMAL 15 ?=
+"base-hex-str" . 255 HEX >STR "FF" ?= DECIMAL
+"base-hex-neg" . -255 HEX >STR "-FF" ?= DECIMAL
+"base-var" . HEX BASE @ DECIMAL 16 ?=
+"base-store" . 16 BASE ! FF DECIMAL 255 ?=
+"base-dbl-hex" . 3000000000 HEX >STR "B2D05E00" ?= DECIMAL
+DECIMAL
+
 "TORTURE-COMPLETE" .
 .S
 BYE
