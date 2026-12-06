@@ -437,6 +437,31 @@ T: MABS DUP 0 < MIF 0 SWAP - MTHEN T;
 "base-dbl-hex" . 3000000000 HEX >STR "B2D05E00" ?= DECIMAL
 DECIMAL
 
+\ --- CONSTANT / VALUE / TO ---
+42 CONSTANT TANSWER
+"const" . TANSWER 42 ?=
+"const-str" . "hi" CONSTANT TGREET TGREET "hi" ?=
+0 VALUE TVAL
+"value-init" . TVAL 0 ?=
+7 TO TVAL
+"value-to" . TVAL 7 ?=
+: TBUMP TVAL 1 + TO TVAL ;
+TBUMP TBUMP
+"value-to-compile" . TVAL 9 ?=
+
+\ --- Utility primitives ---
+VARIABLE TPV
+"plus-store" . 100 TPV ! 5 TPV +! TPV @ 105 ?=
+"cells" . 3 CELLS 12 ?=
+: TCELLP HERE 8 ALLOT { a } 11 a ! 22 a CELL+ ! a CELL+ @ ;
+"cell-plus" . TCELLP 22 ?=
+: TFILL HERE 4 ALLOT { p } p 4 65 FILL p C@ ;
+"fill" . TFILL 65 ?=
+: TMOVE HERE 4 ALLOT HERE 4 ALLOT { s d } 7 s ! s d 4 MOVE d @ ;
+"move" . TMOVE 7 ?=
+: TCMOVE HERE 8 ALLOT HERE 8 ALLOT { s d } s 8 90 FILL s d 8 CMOVE d CELL+ C@ ;
+"cmove" . TCMOVE 90 ?=
+
 "TORTURE-COMPLETE" .
 .S
 BYE

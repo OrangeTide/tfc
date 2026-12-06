@@ -343,6 +343,7 @@ var
 
   (* Internal Primitives *)
   pLit: PWord = nil;
+  pStoreToValue: PWord = nil;   (* compiled by TO: store TOS into a VALUE's cell *)
   pBranch: PWord = nil;
   p0Branch: PWord = nil;
   pDo: PWord = nil;
@@ -4580,6 +4581,176 @@ begin
   WriteLn('=====================================');
 end;
 
+(* --- Utility and defining words (items 2 and 3) --- *)
+
+(* Extract a byte-heap address from an address value (a data address or a plain
+   integer base), raising for anything else. *)
+function ValueToAddr(const v: TForthValue; const op: ShortString): Integer;
+begin
+  if v.VType = ftDataAddr then Result := v.DataAddr
+  else if v.VType = ftInteger then Result := v.IntVal
+  else raise Exception.Create(op + ' requires an address');
+end;
+
+procedure OpCellPlus; (* ( addr -- addr+cell ) advance one cell (4 bytes) *)
+var
+  v: TForthValue;
+  addr: Integer;
+begin
+  v := PopD;
+  addr := ValueToAddr(v, 'CELL+');
+  FreeValue(v);
+  PushD(MakeDataAddr(addr + SizeOf(Integer)));
+end;
+
+procedure OpFill; (* ( addr n byte -- ) set n bytes at addr to byte *)
+var
+  vB, vN, vA: TForthValue;
+  addr, n, i: Integer;
+  b: Byte;
+begin
+  vB := PopD; vN := PopD; vA := PopD;
+  try
+    if vN.VType <> ftInteger then raise Exception.Create('FILL requires an integer count');
+    if vB.VType <> ftInteger then raise Exception.Create('FILL requires an integer byte');
+    addr := ValueToAddr(vA, 'FILL');
+    n := vN.IntVal;
+    b := Byte(vB.IntVal);
+    if n < 0 then raise Exception.Create('FILL count must be non-negative');
+    if n > 0 then
+    begin
+      CheckHeapRange(addr, n);
+      for i := 0 to n - 1 do Heap[addr + i] := b;
+    end;
+  finally
+    FreeValue(vB); FreeValue(vN); FreeValue(vA);
+  end;
+end;
+
+procedure OpMove; (* ( src dst n -- ) copy n bytes, overlap-safe *)
+var
+  vN, vD, vS: TForthValue;
+  src, dst, n: Integer;
+begin
+  vN := PopD; vD := PopD; vS := PopD;
+  try
+    if vN.VType <> ftInteger then raise Exception.Create('MOVE requires an integer count');
+    src := ValueToAddr(vS, 'MOVE');
+    dst := ValueToAddr(vD, 'MOVE');
+    n := vN.IntVal;
+    if n < 0 then raise Exception.Create('MOVE count must be non-negative');
+    if n > 0 then
+    begin
+      CheckHeapRange(src, n);
+      CheckHeapRange(dst, n);
+      Move(Heap[src], Heap[dst], n);
+    end;
+  finally
+    FreeValue(vN); FreeValue(vD); FreeValue(vS);
+  end;
+end;
+
+procedure OpCMove; (* ( src dst n -- ) copy n bytes ascending (low to high) *)
+var
+  vN, vD, vS: TForthValue;
+  src, dst, n, i: Integer;
+begin
+  vN := PopD; vD := PopD; vS := PopD;
+  try
+    if vN.VType <> ftInteger then raise Exception.Create('CMOVE requires an integer count');
+    src := ValueToAddr(vS, 'CMOVE');
+    dst := ValueToAddr(vD, 'CMOVE');
+    n := vN.IntVal;
+    if n < 0 then raise Exception.Create('CMOVE count must be non-negative');
+    if n > 0 then
+    begin
+      CheckHeapRange(src, n);
+      CheckHeapRange(dst, n);
+      for i := 0 to n - 1 do Heap[dst + i] := Heap[src + i];
+    end;
+  finally
+    FreeValue(vN); FreeValue(vD); FreeValue(vS);
+  end;
+end;
+
+(* Push a copy of a stored value. Used by both CONSTANT and VALUE; the two have
+   distinct runtime procs so TO can tell a VALUE from a CONSTANT. *)
+procedure OpConstRuntime;
+begin
+  PushD(CloneValue(PForthValue(W^.Param)^));
+end;
+
+procedure OpValueRuntime;
+begin
+  PushD(CloneValue(PForthValue(W^.Param)^));
+end;
+
+(* Compiled by TO in a definition: store TOS into the VALUE cell named by the
+   next thread slot. *)
+procedure OpStoreToValue;
+var
+  p: PForthValue;
+begin
+  p := PForthValue(IP^);
+  Inc(IP);
+  FreeValue(p^);
+  p^ := PopD;
+end;
+
+procedure OpConstant; (* ( n -- ) <name> *)
+var
+  Name: ShortString;
+  p: PForthValue;
+  w: PWord;
+begin
+  if State = 1 then raise Exception.Create('CONSTANT cannot be used in compile mode');
+  Name := NextRawToken;
+  if Name = '' then raise Exception.Create('CONSTANT: expected a name');
+  New(p);
+  p^ := PopD;                 (* take ownership of the value, including a string *)
+  w := AddWord(Name, @OpConstRuntime);
+  w^.Param := p;
+end;
+
+procedure OpValue; (* ( n -- ) <name> *)
+var
+  Name: ShortString;
+  p: PForthValue;
+  w: PWord;
+begin
+  if State = 1 then raise Exception.Create('VALUE cannot be used in compile mode');
+  Name := NextRawToken;
+  if Name = '' then raise Exception.Create('VALUE: expected a name');
+  New(p);
+  p^ := PopD;
+  w := AddWord(Name, @OpValueRuntime);
+  w^.Param := p;
+end;
+
+procedure OpTo; (* TO <name> ( n -- ) set a VALUE; immediate for compile mode *)
+var
+  Name: ShortString;
+  w: PWord;
+  p: PForthValue;
+begin
+  Name := NextRawToken;
+  if Name = '' then raise Exception.Create('TO: expected a name');
+  w := FindWord(Name);
+  if (w = nil) or (w^.Code <> TWordProc(@OpValueRuntime)) then
+    raise Exception.Create('TO: ' + Name + ' is not a VALUE');
+  p := PForthValue(w^.Param);
+  if State = 0 then
+  begin
+    FreeValue(p^);
+    p^ := PopD;
+  end
+  else
+  begin
+    CompileBuffer[CompilePtr] := pStoreToValue; Inc(CompilePtr);
+    CompileBuffer[CompilePtr] := PWord(p); Inc(CompilePtr);
+  end;
+end;
+
 (* --- Dictionary Initialization --- *)
 
 procedure InitDictionary;
@@ -4748,6 +4919,18 @@ begin
   RegisterHeapSymbol('BASE', BaseVarAddr, SizeOf(Integer), ftInteger);
   AddWord('.R', @OpDotR);
   AddWord('U.R', @OpUDotR);
+
+  (* Constants and settable values *)
+  AddWord('CONSTANT', @OpConstant);
+  AddWord('VALUE', @OpValue);
+  AddWord('TO', @OpTo, True);
+  pStoreToValue := AddWord('(TO)', @OpStoreToValue);
+
+  (* Byte-heap block operations and address arithmetic *)
+  AddWord('CELL+', @OpCellPlus);
+  AddWord('FILL', @OpFill);
+  AddWord('MOVE', @OpMove);
+  AddWord('CMOVE', @OpCMove);
 
   (* Records *)
   AddWord('STRUCT', @OpStruct);
@@ -5025,7 +5208,7 @@ end;
    depending on an external file.  New convenience words belong here, not in a
    new Pascal Op procedure. *)
 const
-  PRELUDE: array[1..24] of ShortString = (
+  PRELUDE: array[1..26] of ShortString = (
     (* Number radix selectors: store the radix into the BASE variable. *)
     ': DECIMAL 10 BASE ! ;',
     ': HEX 16 BASE ! ;',
@@ -5037,6 +5220,9 @@ const
     ': 2DUP OVER OVER ;',         (* ( a b -- a b a b ) *)
     ': ROT >R SWAP R> SWAP ;',    (* ( a b c -- b c a ) *)
     ': -ROT ROT ROT ;',           (* ( a b c -- c a b ) *)
+    (* Cell arithmetic and in-place add over the byte heap (need ROT). *)
+    ': CELLS 4 * ;',              (* ( n -- n*4 )  a cell is 4 bytes *)
+    ': +! DUP @ ROT + SWAP ! ;',  (* ( n addr -- )  add n to the cell at addr *)
     ': NEGATE 0 SWAP - ;',        (* ( n -- -n ) *)
     ': 1+ 1 + ;',                 (* ( n -- n+1 ) *)
     ': 1- 1 - ;',                 (* ( n -- n-1 ) *)

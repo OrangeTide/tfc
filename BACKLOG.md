@@ -142,18 +142,22 @@ calculator.
    numeric output (`<# # #> HOLD SIGN`), kept as a lower-priority follow-on
    since first-class strings and `>STR` cover most string building.
 
-2. **CONSTANT, VALUE, TO.** tfc has `VARIABLE` and `BUFFER:` but no host-level
-   `CONSTANT`, which is a surprising omission for a Forth. `VALUE` / `TO` give a
-   named mutable scalar without the `@` / `!` dance (`0 VALUE N  5 TO N  N .`).
-   Both are small additions. `CONSTANT` is a defining word that compiles a push
-   of a captured value; `VALUE` is the same with a `TO`-settable cell.
+2. **CONSTANT, VALUE, TO.** **Done.** `CONSTANT` and `VALUE` store a captured
+   value (any type) in a `New(PForthValue)` cell and push a clone of it at
+   runtime, via distinct runtime procs so `TO` can tell a `VALUE` from a
+   `CONSTANT`. `TO` is immediate: it stores now at the top level, and inside a
+   definition compiles a deferred store (the `(TO)` primitive plus the target
+   cell), so `: BUMP N 1 + TO N ;` works. `TO` on a non-`VALUE` is rejected.
+   Covered by the const/value-* torture tests.
 
 3. **Memory and utility primitives: `+!`, `FILL`, `MOVE` / `CMOVE`, `CELLS`,
-   `CELL+`.** All are standard and currently absent. `+! ( n addr -- )`,
-   `CELLS ( n -- n*4 )`, and `CELL+ ( addr -- addr+4 )` can go straight into the
-   prelude. `FILL ( addr n byte -- )`, `MOVE`, and `CMOVE` are a few lines of
-   Pascal each over the byte heap. Low effort, and they make byte-heap and array
-   code read like normal Forth instead of open-coding the cell size (4).
+   `CELL+`.** **Done.** `+! ( n addr -- )` and `CELLS ( n -- n*4 )` are prelude
+   words; `CELL+ ( addr -- addr+4 )`, `FILL ( addr n byte -- )`,
+   `MOVE ( src dst n -- )` (overlap-safe), and `CMOVE` (low to high) are Pascal
+   over the byte heap, taking a data address or an integer base. Note: `+` still
+   does not accept an address operand, so byte stepping uses `CELL+` or a record
+   `FIELD`, not `addr n +`. Widening `+`/`-` to address arithmetic was left out
+   of scope. Covered by the +!/cells/cell-plus/fill/move/cmove torture tests.
 
 4. **DEFER / IS (vectored execution).** A `DEFER NAME` creates a word whose
    behavior is set later with `' WORD IS NAME`. tfc can emulate this today with

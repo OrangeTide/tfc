@@ -222,6 +222,26 @@ word of that name), so recursion uses `RECURSE`:
 5 FACT .          \ prints 120
 ```
 
+## Constants and values
+
+`CONSTANT` names a fixed value. `VALUE` names a value that `TO` can change. A
+value holds any type, not just an integer.
+
+```
+42 CONSTANT ANSWER
+ANSWER .              \ 42
+
+0 VALUE COUNTER
+5 TO COUNTER
+COUNTER .             \ 5
+: BUMP COUNTER 1 + TO COUNTER ;
+BUMP BUMP COUNTER .   \ 7
+```
+
+`TO` works both at the top level and inside a definition, and is rejected on a
+word that is not a `VALUE`. `CONSTANT` and `VALUE` read their value from the
+stack, so they run outside a definition.
+
 ## Control flow
 
 Conditionals:
@@ -324,9 +344,17 @@ C!    ( b addr -- )   store a byte
 C@    ( addr -- b )   fetch a byte
 F!    ( r addr -- )   store an 8-byte real
 F@    ( addr -- r )   fetch an 8-byte real
++!    ( n addr -- )   add n to the cell at addr
+CELLS ( n -- n*4 )    bytes in n cells (a cell is 4 bytes)
+CELL+ ( addr -- addr' )   advance one cell
+FILL  ( addr n byte -- )  set n bytes at addr to byte
+MOVE  ( src dst n -- )    copy n bytes, overlap-safe
+CMOVE ( src dst n -- )    copy n bytes, low to high
 ```
 
-`!` and `@` move integers; use `F!` and `F@` for arrays of reals.
+`!` and `@` move integers; use `F!` and `F@` for arrays of reals. Step an
+address by a cell with `CELL+` (or by a named offset with a record `FIELD`);
+plain `+` does not operate on addresses.
 
 ### Named heap variables
 
