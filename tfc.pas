@@ -759,6 +759,9 @@ begin
   if neg then Result := '-' + Result;
 end;
 
+(* Defined near the text interpreter; used earlier by >INT. *)
+function TryParseIntInBase(const Token: ShortString; Base: Integer; out Val: Int64): Boolean; forward;
+
 function ValueToString(const v: TForthValue): ShortString;
 begin
   case v.VType of
@@ -1103,13 +1106,17 @@ procedure OpToInt;
 var
   v: TForthValue;
   res: Integer;
+  parsed: Int64;
 begin
   v := PopD; res := 0;
   case v.VType of
     ftInteger: res := v.IntVal;
     ftDouble:  res := Integer(v.DIntVal);
     ftReal:    res := Trunc(v.RealVal);
-    ftString:  if v.StrPtr <> nil then res := StrToIntDef(v.StrPtr^, 0);
+    (* Parse a string in the current BASE, like the literal reader, so HEX
+       "FF" >INT is 255 and >STR / >INT round-trip. Unparseable text is 0. *)
+    ftString:  if (v.StrPtr <> nil) and TryParseIntInBase(v.StrPtr^, CurrentBase, parsed)
+                 then res := Integer(parsed);
     ftCodeAddr:res := PtruInt(v.CodeAddr);
     ftDataAddr:res := v.DataAddr;
   end;

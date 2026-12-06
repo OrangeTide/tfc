@@ -435,6 +435,9 @@ T: MABS DUP 0 < MIF 0 SWAP - MTHEN T;
 "base-var" . HEX BASE @ DECIMAL 16 ?=
 "base-store" . 16 BASE ! FF DECIMAL 255 ?=
 "base-dbl-hex" . 3000000000 HEX >STR "B2D05E00" ?= DECIMAL
+"base-toint-hex" . HEX "FF" >INT DECIMAL 255 ?=
+"base-toint-bin" . BINARY "1010" >INT DECIMAL 10 ?=
+"base-roundtrip" . 255 HEX >STR >INT DECIMAL 255 ?=
 DECIMAL
 
 \ --- CONSTANT / VALUE / TO ---

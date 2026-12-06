@@ -143,9 +143,9 @@ NEGATE ( n -- -n )       1+ ( n -- n+1 )           1- ( n -- n-1 )
 STRLEN ( s -- n )
 CONCAT ( a b -- ab )
 SUBSTR ( s start len -- sub )   start is 1-based
->STR  ( x -- s )   convert a value to its string form
->INT  ( s -- n )   parse an integer
->REAL ( s -- r )   parse a real
+>STR  ( x -- s )   convert a value to its string form (in the current base)
+>INT  ( s -- n )   parse an integer in the current base (0 if unparseable)
+>REAL ( s -- r )   parse a real (always decimal)
 ```
 
 ## Printing and inspection
@@ -190,9 +190,10 @@ DECIMAL
 ```
 
 The base applies to Integer and Double values, in `.`, `.S`, `>STR`, `.R`,
-`U.R`, and literal parsing. Real numbers always print in decimal. The string
-parsers `>INT` and `>REAL`, and the hex dumps `DUMP` and `.HEAP`, are not
-affected by `BASE`.
+`U.R`, `>INT`, and literal parsing, so `HEX "FF" >INT` is 255 and `>STR` then
+`>INT` round-trip. Real numbers always print in decimal, and `>REAL` always
+parses decimal, matching standard Forth where float conversion ignores the base.
+The hex dumps `DUMP` and `.HEAP` are always hex.
 
 ## Defining words
 

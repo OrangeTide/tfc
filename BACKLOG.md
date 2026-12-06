@@ -134,13 +134,19 @@ calculator.
 1. **Number bases and formatted output.** **Done (except pictured output).**
    `BASE` is a heap variable (radix 2 to 36, decimal at startup); `DECIMAL`,
    `HEX`, `BINARY`, and `OCTAL` are prelude words that store into it. The base
-   drives `.`, `.S`, `>STR`, and integer literal parsing (`IntToBase` /
-   `TryParseIntInBase`), and applies to Integer and Double. Real printing stays
-   decimal, and `>INT` / `>REAL` / the hex dumps are left base-independent.
-   Added `.R ( n width -- )` and `U.R ( u width -- )`, right-justified in the
-   current base. Covered by the base-* torture tests. Still open: pictured
-   numeric output (`<# # #> HOLD SIGN`), kept as a lower-priority follow-on
-   since first-class strings and `>STR` cover most string building.
+   drives `.`, `.S`, `>STR`, `>INT`, and integer literal parsing (`IntToBase` /
+   `TryParseIntInBase`), and applies to Integer and Double. `>INT` on a string
+   parses in the current base, so `HEX "FF" >INT` is 255 and `>STR` / `>INT`
+   round-trip (it still narrows to a 32-bit Integer). Real printing and `>REAL`
+   stay decimal, matching standard Forth (float conversion ignores the base);
+   the hex dumps are always hex. Added `.R ( n width -- )` and
+   `U.R ( u width -- )`, right-justified in the current base. Covered by the
+   base-* torture tests. Still open: pictured numeric output (`<# # #> HOLD
+   SIGN`), kept as a lower-priority follow-on since first-class strings and
+   `>STR` cover most string building. Also noted: in decimal mode the integer
+   parser (literals and `>INT` alike) still accepts FPC's `$`/`%`/`&` prefixes,
+   an inherited quirk; Forth-style `#`/`$`/`%` prefixes would be a separate,
+   consistent change across the reader and `>INT`.
 
 2. **CONSTANT, VALUE, TO.** **Done.** `CONSTANT` and `VALUE` store a captured
    value (any type) in a `New(PForthValue)` cell and push a clone of it at
