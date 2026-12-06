@@ -319,6 +319,7 @@ inside a quotation, because `EXECUTE` adds a return frame.
 
 ```
 '       ( "name" -- xt )   look up a word's execution token
+[']     ( "name" -- xt )   compile a word's xt as a literal (use in a definition)
 EXECUTE ( xt -- )          run an execution token
 CATCH   ( xt -- code )     run xt, returning 0 normally or the THROW code
 THROW   ( n -- )           raise; unwinds to the nearest CATCH
@@ -361,8 +362,12 @@ can install a handler from an xt on the stack:
 ```
 
 Running a deferred word before `IS` sets it is an error, and `IS` is rejected on
-a word that is not a `DEFER`. There is no `[']`, so to compile a fixed target
-into a definition use a quotation (`[: ... ;]`) or pass the xt at run time.
+a word that is not a `DEFER`. To compile a fixed target into a definition, use
+`[']`:
+
+```
+: USE-HELLO ['] HELLO IS GREET ;
+```
 
 ## Memory
 

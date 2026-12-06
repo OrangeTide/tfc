@@ -1625,6 +1625,27 @@ begin
   PushD(MakeCodeAddr(w));
 end;
 
+procedure OpBracketTick; (* ['] <name> ( -- xt ) ; compiles the xt as a literal *)
+var
+  WordName: ShortString;
+  w: PWord;
+  p: PForthValue;
+begin
+  WordName := NextRawToken;
+  if WordName = '' then raise Exception.Create('['']: expected a word name');
+  w := FindWord(WordName);
+  if w = nil then raise Exception.Create('Word not found: ' + WordName);
+  if State = 0 then
+    PushD(MakeCodeAddr(w))
+  else
+  begin
+    New(p);
+    p^ := MakeCodeAddr(w);
+    CompileBuffer[CompilePtr] := pLit; Inc(CompilePtr);
+    CompileBuffer[CompilePtr] := PWord(p); Inc(CompilePtr);
+  end;
+end;
+
 procedure OpExecute; (* ( xt -- ) *)
 var
   vXT: TForthValue;
@@ -4907,6 +4928,7 @@ begin
   AddWord('CATCH', @OpCatch);
   AddWord('THROW', @OpThrow);
   AddWord('''', @OpTick);
+  AddWord('['']', @OpBracketTick, True);
   AddWord('EXECUTE', @OpExecute);
 
   (* Vocabularies *)

@@ -480,6 +480,9 @@ DEFER TGREET
 ' TWORLD TINSTALL
 "defer-is-compile" . TGREET 222 ?=
 "defer-quotation" . [: 777 ;] IS TGREET TGREET 777 ?=
+: TUSEHELLO ['] THELLO IS TGREET ;
+TUSEHELLO
+"bracket-tick" . TGREET 111 ?=
 
 "TORTURE-COMPLETE" .
 .S
