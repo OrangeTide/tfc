@@ -172,8 +172,21 @@ calculator.
 
 ### Command-line handling
 
-tfc has no argument handling at all. It never reads `ParamStr`/`ParamCount`; it
-always prints the banner and always runs the interactive REPL, reading lines
+**Done.** Implemented as designed below: positional file arguments (run in
+order, then exit), `-e`/`--eval` (repeatable), `-i`/`--interactive`,
+`-q`/`--quiet`, `-V`/`--version`, `-h`/`--help`, `--`, and `-` for standard
+input. With no file or `-e`, tfc runs the REPL at a terminal and a clean script
+(no banner or prompts) when input is piped. Interactive detection uses `IsATTY`
+(unit `termio`) on Unix and `GetFileType`/`GetStdHandle` on Windows. Exit status
+is 1 on a missing file or an evaluated error, 2 on a bad option. The EOF spin is
+fixed. One limit kept out of scope: an unknown word prints "Unknown word" and
+continues rather than raising, so a typo in `-e` or a script does not set a
+non-zero exit status.
+
+Original state and design follow.
+
+tfc had no argument handling at all. It never read `ParamStr`/`ParamCount`; it
+always printed the banner and always ran the interactive REPL, reading lines
 from standard input. Two consequences:
 
 - The documented `./tfc < file.fth` only works if the file ends in `BYE`. The

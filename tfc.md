@@ -14,12 +14,36 @@ is designed separately in [V2-SPEC.md](V2-SPEC.md); v1 stays dynamic.
 make tfc          # build the interpreter (fpc)
 make check        # build and run the torture test suite
 ./tfc             # start the REPL
+./tfc file.fth    # run a script file, then exit
 ./tfc < file.fth  # run a script from standard input
 ```
 
+### Command line
+
+```
+tfc [options] [file ...]
+```
+
+File arguments are evaluated in order, then tfc exits. With no file and no
+`-e`, tfc reads standard input: it starts the REPL at a terminal, or runs the
+input as a script when it is piped or redirected (no banner or prompts).
+
+```
+-e, --eval STR     evaluate STR (repeatable; runs in order with files)
+-i, --interactive  enter the REPL after running files and -e
+-q, --quiet        suppress the startup banner
+-V, --version      print version and exit
+-h, --help         print this help and exit
+--                 treat the rest of the arguments as filenames
+-                  read standard input at this point
+```
+
+Exit status is 1 if a file is missing or an evaluated line raises an error, 2
+for a bad option, and 0 otherwise.
+
 The REPL prompts with `ok>` when interpreting and `compiling>` while a
-definition is open. Type `BYE` to quit. Load a file from inside a session with
-`"path" INCLUDE`.
+definition is open. Type `BYE` to quit, or send end of input (Ctrl-D). Load a
+file from inside a session with `"path" INCLUDE`.
 
 A line is split into whitespace-separated tokens, with double-quoted strings
 kept whole. Comments: `\` runs to end of line, and `( ... )` is an inline

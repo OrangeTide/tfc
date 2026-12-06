@@ -7,7 +7,9 @@ program TypedForthCalculator;
 {$H-} (* Ensure shortstring standard compatibility *)
 
 uses
-  SysUtils, Math;
+  SysUtils, Math
+  {$IFDEF UNIX}, termio{$ENDIF}
+  {$IFDEF WINDOWS}, windows{$ENDIF};
 
 type
   TForthType = (ftInteger, ftDouble, ftReal, ftString, ftCodeAddr, ftDataAddr, ftObject);
@@ -1273,25 +1275,13 @@ procedure OpFieldGet; forward;
 procedure OpFieldSet; forward;
 procedure OpDispatch; forward;
 
-procedure OpInclude;
+(* Read and evaluate a source file line by line. Shared by the INCLUDE word
+   and by file arguments on the command line. *)
+procedure RunFile(const FileName: String);
 var
-  v: TForthValue;
-  FileName: ShortString;
   F: TextFile;
   Line: String;
 begin
-  v := PopD;
-  if v.VType <> ftString then raise Exception.Create('INCLUDE requires a string filename');
-
-  if (v.StrPtr = nil) or (v.StrPtr^ = '') then
-  begin
-    FreeValue(v);
-    raise Exception.Create('Filename cannot be empty');
-  end;
-
-  FileName := v.StrPtr^;
-  FreeValue(v);
-
   if not FileExists(FileName) then raise Exception.Create('File not found: ' + FileName);
 
   AssignFile(F, FileName);
@@ -1309,6 +1299,26 @@ begin
   finally
     CloseFile(F);
   end;
+end;
+
+procedure OpInclude;
+var
+  v: TForthValue;
+  FileName: ShortString;
+begin
+  v := PopD;
+  if v.VType <> ftString then raise Exception.Create('INCLUDE requires a string filename');
+
+  if (v.StrPtr = nil) or (v.StrPtr^ = '') then
+  begin
+    FreeValue(v);
+    raise Exception.Create('Filename cannot be empty');
+  end;
+
+  FileName := v.StrPtr^;
+  FreeValue(v);
+
+  RunFile(FileName);
 end;
 
 procedure OpOpenFile; (* ( filename-str mode-int -- handle-int ) *)
@@ -4896,62 +4906,239 @@ begin
   end;
 end;
 
-(* --- Main Interactive REPL Entry Point --- *)
+(* --- Command-line handling and entry point --- *)
 
+const
+  TFC_VERSION = 'tfc (Typed Forth Calculator) v1';
+
+(* Reset the engine to a clean top-level state after an error. *)
+procedure ResetAfterError(SavedDSP: Integer);
+var
+  i: Integer;
+begin
+  for i := DSP downto SavedDSP + 1 do
+    FreeValue(DStack[i]);
+  DSP := SavedDSP;
+  RSP := 0;
+  State := 0;
+  TargetCompiling := False;
+  TCActive := False;
+  TCSP := 0;
+  LSP := 0;
+  LBSP := 0;
+  LocalBase := 0;
+  QSP := 0;
+  pCurrentDef := nil;
+  CompilingMethod := False;
+  CurObjType := -1;
+end;
+
+(* Evaluate one line, reporting and recovering from any error. Returns True on
+   success, False if an error was caught. *)
+function RunProtected(const Code: String): Boolean;
+var
+  SavedDSP: Integer;
+begin
+  SavedDSP := DSP;
+  Result := True;
+  try
+    ProcessLine(Code);
+  except
+    on E: Exception do
+    begin
+      WriteLn('ERROR: ', E.Message);
+      ResetAfterError(SavedDSP);
+      Result := False;
+    end;
+  end;
+end;
+
+(* Read and evaluate lines from standard input until BYE or end of input.
+   ShowPrompt drives the interactive prompt and the blank line after each line;
+   it is off for piped or redirected input so script output stays clean. *)
+procedure RunInputLoop(ShowPrompt: Boolean);
 var
   InputLine: String;
-  SavedDSP: Integer;
-  i: Integer;
+begin
+  while True do
+  begin
+    if ShowPrompt then
+    begin
+      if State = 0 then Write('ok> ') else Write('compiling> ');
+    end;
+    (* End of input (piped script ends, or Ctrl-D at the terminal): stop
+       cleanly instead of spinning on empty reads forever. *)
+    if Eof(Input) then
+    begin
+      if ShowPrompt then WriteLn;
+      Break;
+    end;
+    ReadLn(InputLine);
+    if UpperCase(Trim(InputLine)) = 'BYE' then Break;
+    RunProtected(InputLine);
+    if ShowPrompt then WriteLn;
+  end;
+end;
+
+(* Is standard input an interactive terminal (rather than a pipe or file)? *)
+function StdinIsTTY: Boolean;
+begin
+{$IFDEF UNIX}
+  StdinIsTTY := IsATTY(StdInputHandle) <> 0;
+{$ELSE}
+{$IFDEF WINDOWS}
+  StdinIsTTY := GetFileType(GetStdHandle(STD_INPUT_HANDLE)) = FILE_TYPE_CHAR;
+{$ELSE}
+  StdinIsTTY := True;
+{$ENDIF}
+{$ENDIF}
+end;
+
+procedure PrintBanner;
+begin
+  WriteLn('Complete Typed Dual-Stack Direct-Threaded Forth Engine Ready.');
+  WriteLn('Enter Forth commands (e.g. 10 2.5 + . or : SQUARE DUP * ; 5 SQUARE .)');
+  WriteLn('Enter ''BYE'' to quit.');
+end;
+
+procedure PrintHelp;
+begin
+  WriteLn('Usage: tfc [options] [file ...]');
+  WriteLn;
+  WriteLn('With no file and no -e, tfc reads standard input: a REPL at a');
+  WriteLn('terminal, or a script when input is piped or redirected.');
+  WriteLn;
+  WriteLn('Options:');
+  WriteLn('  -e, --eval STR     evaluate STR (repeatable; runs in order with files)');
+  WriteLn('  -i, --interactive  enter the REPL after running files and -e');
+  WriteLn('  -q, --quiet        suppress the startup banner');
+  WriteLn('  -V, --version      print version and exit');
+  WriteLn('  -h, --help         print this help and exit');
+  WriteLn('  --                 treat the rest of the arguments as filenames');
+  WriteLn('  -                  read standard input at this point');
+end;
+
+type
+  TCliAction = record
+    IsEval: Boolean;   (* True: Text is code to evaluate; False: Text is a filename *)
+    Text: String;
+  end;
+
+var
+  Actions: array of TCliAction;
+  NumActions: Integer;
+  Quiet, ForceInteractive, OptsDone, Ok: Boolean;
+  Arg: String;
+  ai: Integer;
+
+procedure AddAction(AIsEval: Boolean; const AText: String);
+begin
+  SetLength(Actions, NumActions + 1);
+  Actions[NumActions].IsEval := AIsEval;
+  Actions[NumActions].Text := AText;
+  Inc(NumActions);
+end;
+
 begin
   InitDictionary;
   InitHeap;
   InitTargetDict;
   LoadPrelude;
-  WriteLn('Complete Typed Dual-Stack Direct-Threaded Forth Engine Ready.');
-  WriteLn('Enter Forth commands (e.g. 10 2.5 + . or : SQUARE DUP * ; 5 SQUARE .)');
-  WriteLn('Enter ''BYE'' to quit.');
 
-  while True do
+  (* Parse the command line. *)
+  SetLength(Actions, 0);
+  NumActions := 0;
+  Quiet := False;
+  ForceInteractive := False;
+  OptsDone := False;
+  ai := 1;
+  while ai <= ParamCount do
   begin
-    if State = 0 then Write('ok> ') else Write('compiling> ');
-    (* End of input (piped script ends, or Ctrl-D at the terminal): stop
-       cleanly instead of spinning on empty reads forever. *)
-    if Eof(Input) then begin WriteLn; Break; end;
-    ReadLn(InputLine);
-    if UpperCase(Trim(InputLine)) = 'BYE' then Break;
-
-    (* Record stack checkpoint before executing line *)
-    SavedDSP := DSP;
-
-    try
-      ProcessLine(InputLine);
-      WriteLn;
-    except
-      on E: Exception do
+    Arg := ParamStr(ai);
+    if (not OptsDone) and (Length(Arg) >= 1) and (Arg[1] = '-') and (Arg <> '-') then
+    begin
+      if Arg = '--' then
+        OptsDone := True
+      else if (Arg = '-e') or (Arg = '--eval') then
       begin
-        WriteLn('ERROR: ', E.Message);
+        Inc(ai);
+        if ai > ParamCount then
+        begin
+          WriteLn(StdErr, 'tfc: ', Arg, ' requires an argument');
+          Halt(2);
+        end;
+        AddAction(True, ParamStr(ai));
+      end
+      else if (Arg = '-i') or (Arg = '--interactive') then
+        ForceInteractive := True
+      else if (Arg = '-q') or (Arg = '--quiet') then
+        Quiet := True
+      else if (Arg = '-V') or (Arg = '--version') then
+      begin
+        WriteLn(TFC_VERSION);
+        Halt(0);
+      end
+      else if (Arg = '-h') or (Arg = '--help') then
+      begin
+        PrintHelp;
+        Halt(0);
+      end
+      else
+      begin
+        WriteLn(StdErr, 'tfc: unknown option ', Arg);
+        WriteLn(StdErr, 'Try ''tfc --help'' for usage.');
+        Halt(2);
+      end;
+    end
+    else
+      (* A filename, or '-' meaning standard input. *)
+      AddAction(False, Arg);
+    Inc(ai);
+  end;
 
-        (* Reset DSP for exception unwinding. *)
-        for i := DSP downto SavedDSP + 1 do
-          FreeValue(DStack[i]);
-
-        (* Roll back DSP to pre-line checkpoint *)
-        DSP := SavedDSP;
-
-        (* Reset Return Stack and compilation state *)
-        RSP := 0;
-        State := 0;
-        TargetCompiling := False;
-        TCActive := False;
-        TCSP := 0;
-        LSP := 0;
-        LBSP := 0;
-        LocalBase := 0;
-        QSP := 0;
-        pCurrentDef := nil;
-        CompilingMethod := False;
-        CurObjType := -1;
+  (* Run files and -e snippets in order. *)
+  Ok := True;
+  for ai := 0 to NumActions - 1 do
+  begin
+    if Actions[ai].IsEval then
+    begin
+      if not RunProtected(Actions[ai].Text) then Ok := False;
+    end
+    else if Actions[ai].Text = '-' then
+      RunInputLoop(False)
+    else
+    begin
+      try
+        RunFile(Actions[ai].Text);
+      except
+        on E: Exception do
+        begin
+          WriteLn(StdErr, 'tfc: ', E.Message);
+          Ok := False;
+        end;
       end;
     end;
   end;
+
+  (* Enter the REPL or read standard input, as appropriate. *)
+  if NumActions > 0 then
+  begin
+    (* Ran files or snippets: only enter the REPL if asked. *)
+    if ForceInteractive then
+    begin
+      if not Quiet then PrintBanner;
+      RunInputLoop(True);
+    end;
+  end
+  else if StdinIsTTY or ForceInteractive then
+  begin
+    (* Interactive terminal: the REPL, with prompts and banner. *)
+    if not Quiet then PrintBanner;
+    RunInputLoop(True);
+  end
+  else
+    (* Piped or redirected input with no arguments: a clean script run. *)
+    RunInputLoop(False);
+
+  if not Ok then Halt(1);
 end.
