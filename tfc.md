@@ -416,6 +416,38 @@ COUNTER @ .           \ 42
 .VARS                 \ list named heap allocations
 ```
 
+### CREATE, DOES>, and data-space commas
+
+`CREATE <name>` makes a word that pushes the current data-space address, its
+data field. `,` ( n -- ) appends a cell there and `C,` ( b -- ) appends a byte,
+so `CREATE` builds tables and buffers.
+
+```
+CREATE PRIMES 2 , 3 , 5 , 7 , 11 ,   \ five cells
+PRIMES 2 CELLS + @ .                 \ 5
+CREATE BUF 100 ALLOT                 \ a 100-byte buffer
+```
+
+`DOES>`, used inside a definition, gives the created word a behavior. The code
+before `DOES>` runs when the defining word is used (it does the `CREATE` and any
+data setup); the code after `DOES>` runs each time the created word is used, with
+the data address already on the stack. This is how custom defining words are
+built.
+
+```
+: CONSTANT CREATE , DOES> @ ;
+42 CONSTANT ANSWER
+ANSWER .              \ 42
+
+: ARRAY CREATE CELLS ALLOT DOES> SWAP CELLS + ;   \ ( i -- addr )
+5 ARRAY SCORES
+10 0 SCORES !
+0 SCORES @ .          \ 10
+```
+
+`CREATE` and `DOES>` also work at the top level, but `DOES>` is meant for use
+inside a definition, where the code after it becomes the new word's behavior.
+
 ### Free-list allocator
 
 A separate region in the upper half of the byte heap, with reuse:

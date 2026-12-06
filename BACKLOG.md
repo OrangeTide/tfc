@@ -177,12 +177,19 @@ calculator.
    into a definition uses a quotation (`[: ;]`) or a run-time xt; a host `[']`
    would be a small, separate addition.
 
-5. **CREATE / DOES>.** Already noted above under the Longer-term list. The
-   review reinforces it: real programs reach for user-defined defining words
-   routinely (counted buffers, tables, enumerations), which `CREATE ... DOES>`
-   is the canonical mechanism for. The trade-off is unchanged, it is intricate
-   in a direct-threaded engine, so it stays worthwhile only if items 1 to 4 lead
-   us to want several more defining words in the prelude rather than in Pascal.
+5. **CREATE / DOES>.** **Done.** `CREATE <name>` makes a word whose cell holds
+   a `TCreateData` (data-field address plus an optional DOES> code pointer); its
+   runtime pushes the data address. `,` and `C,` append a cell or a byte to the
+   data space. `DOES>` runs at the defining word's runtime: it stores the code
+   that follows it (the `IP` just past `DOES>` in the thread) into the most
+   recent CREATE word, switches that word's runtime to push-address-then-run,
+   and `EXIT`s the defining word. The created word's runtime pushes its data
+   address and jumps to the stored code, returning to its caller at the trailing
+   `EXIT`, mirroring the engine's docol. Verified with CONSTANT, an indexed
+   ARRAY, and a comma-built table; covered by the create-buf / does-const /
+   does-array / comma-table torture tests. Existing Pascal defining words
+   (VARIABLE, BUFFER:, STRUCT/FIELD, CONSTANT, VALUE) are left as they are; this
+   adds the general mechanism rather than rewriting them.
 
 ### Command-line handling
 

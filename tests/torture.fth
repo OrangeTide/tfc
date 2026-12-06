@@ -497,6 +497,18 @@ DEFER TGREET
 TUSEHELLO
 "bracket-tick" . TGREET 111 ?=
 
+\ --- CREATE / DOES> and comma ---
+CREATE TBUF 8 ALLOT
+"create-buf" . 42 TBUF ! TBUF @ 42 ?=
+: TCONST CREATE , DOES> @ ;
+99 TCONST TANS
+"does-const" . TANS 99 ?=
+: TARRAY CREATE CELLS ALLOT DOES> SWAP CELLS + ;
+4 TARRAY TARR
+"does-array" . 77 2 TARR ! 2 TARR @ 77 ?=
+CREATE TTBL 2 , 3 , 5 , 7 ,
+"comma-table" . TTBL 3 CELLS + @ 7 ?=
+
 "TORTURE-COMPLETE" .
 .S
 BYE

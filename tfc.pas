@@ -4866,6 +4866,103 @@ begin
   end;
 end;
 
+(* --- CREATE / DOES> (item 5) --- *)
+
+type
+  PCreateData = ^TCreateData;
+  TCreateData = record
+    DataAddr: Integer;   (* byte-heap address of the word's data field *)
+    DoesCode: PPWord;    (* code run after pushing the address; nil for plain CREATE *)
+  end;
+
+var
+  LastCreated: PWord = nil;   (* most recent CREATE, for DOES> to patch *)
+
+procedure OpComma; (* , ( n -- ) append a cell to the data space *)
+var
+  v: TForthValue;
+  n: Integer;
+begin
+  v := PopD;
+  case v.VType of
+    ftInteger:  n := v.IntVal;
+    ftDataAddr: n := v.DataAddr;
+  else
+    FreeValue(v);
+    raise Exception.Create(', requires an integer or address');
+  end;
+  if HeapPtr + SizeOf(Integer) > GC_BASE then raise Exception.Create('Out of heap for ,');
+  PInteger(@Heap[HeapPtr])^ := n;
+  Inc(HeapPtr, SizeOf(Integer));
+  FreeValue(v);
+end;
+
+procedure OpCComma; (* C, ( b -- ) append a byte to the data space *)
+var
+  v: TForthValue;
+begin
+  v := PopD;
+  if v.VType <> ftInteger then
+  begin
+    FreeValue(v);
+    raise Exception.Create('C, requires an integer');
+  end;
+  if HeapPtr + 1 > GC_BASE then raise Exception.Create('Out of heap for C,');
+  Heap[HeapPtr] := Byte(v.IntVal);
+  Inc(HeapPtr);
+  FreeValue(v);
+end;
+
+(* Runtime of a plain CREATE word: push its data field address. *)
+procedure OpCreateRuntime;
+begin
+  PushD(MakeDataAddr(PCreateData(W^.Param)^.DataAddr));
+end;
+
+(* Runtime of a CREATE word after DOES>: push the data address, then run the
+   code that followed DOES> in the defining word. *)
+procedure OpDoesRuntime;
+var
+  cd: PCreateData;
+begin
+  cd := PCreateData(W^.Param);
+  PushD(MakeDataAddr(cd^.DataAddr));
+  PushR(MakeCodeAddr(IP));     (* return to the caller when the DOES> code exits *)
+  IP := cd^.DoesCode;
+end;
+
+procedure OpCreate; (* CREATE <name> ( -- ) ; the new word pushes its data address *)
+var
+  Name: ShortString;
+  cd: PCreateData;
+  w: PWord;
+begin
+  Name := NextRawToken;
+  if Name = '' then raise Exception.Create('CREATE: expected a name');
+  New(cd);
+  cd^.DataAddr := HeapPtr;
+  cd^.DoesCode := nil;
+  w := AddWord(Name, @OpCreateRuntime);
+  w^.Param := cd;
+  LastCreated := w;
+end;
+
+(* DOES> runs at the defining word's runtime: it attaches the following code to
+   the most recent CREATE word and returns from the defining word, so that code
+   becomes the created word's behavior. Use it inside a definition. *)
+procedure OpDoes;
+var
+  cd: PCreateData;
+begin
+  if LastCreated = nil then raise Exception.Create('DOES> without a preceding CREATE');
+  if LastCreated^.Code <> TWordProc(@OpCreateRuntime) then
+    raise Exception.Create('DOES>: last CREATE word already has behavior');
+  cd := PCreateData(LastCreated^.Param);
+  cd^.DoesCode := IP;                   (* code right after DOES> in this definition *)
+  LastCreated^.Code := @OpDoesRuntime;
+  OpExit;                               (* return from the defining word now *)
+end;
+
 (* --- Dictionary Initialization --- *)
 
 procedure InitDictionary;
@@ -5045,6 +5142,12 @@ begin
   (* Deferred (vectored) words *)
   AddWord('DEFER', @OpDefer);
   AddWord('IS', @OpIs, True);
+
+  (* CREATE / DOES> and data-space commas *)
+  AddWord('CREATE', @OpCreate);
+  AddWord('DOES>', @OpDoes);
+  AddWord(',', @OpComma);
+  AddWord('C,', @OpCComma);
 
   (* Byte-heap block operations and address arithmetic *)
   AddWord('CELL+', @OpCellPlus);
