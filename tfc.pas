@@ -4969,14 +4969,14 @@ begin
   end;
 end;
 
-(* Read and evaluate lines from standard input until BYE or end of input.
-   ShowPrompt drives the interactive prompt and the blank line after each line;
-   it is off for piped or redirected input so script output stays clean. An
-   interactive session (ShowPrompt) reports every error and keeps going. A
-   script (no prompt) recovers from ordinary errors but aborts on an unknown
-   word, so a typo fails the run instead of being skipped. Returns False if the
-   script was aborted by an unknown word. *)
-function RunInputLoop(ShowPrompt: Boolean): Boolean;
+(* Read and evaluate lines from a text stream (standard input or a file) until
+   BYE or end of input. ShowPrompt drives the interactive prompt and the blank
+   line after each line; it is off for piped input and files so script output
+   stays clean. An interactive session (ShowPrompt) reports every error and
+   keeps going. A script (no prompt) recovers from ordinary errors but aborts on
+   an unknown word, so a typo fails the run instead of being skipped. Returns
+   False if the script was aborted by an unknown word. *)
+function RunScriptStream(var F: Text; ShowPrompt: Boolean): Boolean;
 var
   InputLine: String;
 begin
@@ -4987,14 +4987,14 @@ begin
     begin
       if State = 0 then Write('ok> ') else Write('compiling> ');
     end;
-    (* End of input (piped script ends, or Ctrl-D at the terminal): stop
-       cleanly instead of spinning on empty reads forever. *)
-    if Eof(Input) then
+    (* End of input (piped script ends, file ends, or Ctrl-D at the terminal):
+       stop cleanly instead of spinning on empty reads forever. *)
+    if Eof(F) then
     begin
       if ShowPrompt then WriteLn;
       Break;
     end;
-    ReadLn(InputLine);
+    ReadLn(F, InputLine);
     if UpperCase(Trim(InputLine)) = 'BYE' then Break;
     if (RunProtected(InputLine) = rrUnknownWord) and (not ShowPrompt) then
     begin
@@ -5002,6 +5002,26 @@ begin
       Break;
     end;
     if ShowPrompt then WriteLn;
+  end;
+end;
+
+(* Run a file argument as a script: the same per-line behavior as a piped
+   standard input, so `tfc f.fth` and `tfc < f.fth` act alike (ordinary errors
+   are reported and skipped, an unknown word aborts). This differs from the
+   INCLUDE word, which stays strict and stops on any error. Returns False if an
+   unknown word aborted the run. File-open failure is raised to the caller. *)
+function RunScriptFile(const FileName: String): Boolean;
+var
+  F: Text;
+begin
+  if not FileExists(FileName) then raise Exception.Create('File not found: ' + FileName);
+  AssignFile(F, FileName);
+  {$I-} Reset(F); {$I+}
+  if IOResult <> 0 then raise Exception.Create('Failed to open file: ' + FileName);
+  try
+    Result := RunScriptStream(F, False);
+  finally
+    CloseFile(F);
   end;
 end;
 
@@ -5131,12 +5151,12 @@ begin
     end
     else if Actions[ai].Text = '-' then
     begin
-      if not RunInputLoop(False) then Ok := False;
+      if not RunScriptStream(Input, False) then Ok := False;
     end
     else
     begin
       try
-        RunFile(Actions[ai].Text);
+        if not RunScriptFile(Actions[ai].Text) then Ok := False;
       except
         on E: Exception do
         begin
@@ -5154,7 +5174,7 @@ begin
     if ForceInteractive then
     begin
       if not Quiet then PrintBanner;
-      RunInputLoop(True);
+      RunScriptStream(Input, True);
     end;
   end
   else if StdinIsTTY or ForceInteractive then
@@ -5162,12 +5182,12 @@ begin
     (* Interactive terminal: the REPL, with prompts and banner. It recovers
        from errors and always exits cleanly, so its result is ignored. *)
     if not Quiet then PrintBanner;
-    RunInputLoop(True);
+    RunScriptStream(Input, True);
   end
   else
     (* Piped or redirected input with no arguments: a clean script run that
-       aborts with a non-zero status on the first error. *)
-    if not RunInputLoop(False) then Ok := False;
+       aborts with a non-zero status on an unknown word. *)
+    if not RunScriptStream(Input, False) then Ok := False;
 
   if not Ok then Halt(1);
 end.

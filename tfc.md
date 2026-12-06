@@ -24,9 +24,10 @@ make check        # build and run the torture test suite
 tfc [options] [file ...]
 ```
 
-File arguments are evaluated in order, then tfc exits. With no file and no
-`-e`, tfc reads standard input: it starts the REPL at a terminal, or runs the
-input as a script when it is piped or redirected (no banner or prompts).
+File arguments are evaluated in order, then tfc exits. A file argument behaves
+the same as piping that file on standard input. With no file and no `-e`, tfc
+reads standard input: it starts the REPL at a terminal, or runs the input as a
+script when it is piped or redirected (no banner or prompts).
 
 ```
 -e, --eval STR     evaluate STR (repeatable; runs in order with files)
@@ -40,9 +41,10 @@ input as a script when it is piped or redirected (no banner or prompts).
 
 Exit status is 1 if a file is missing or an evaluated file or snippet raises an
 error, 2 for a bad option, and 0 otherwise. At an interactive terminal, errors
-are reported and the session continues. A piped script recovers from ordinary
-errors but aborts on an unknown word, so a typo fails the run with status 1
-instead of being skipped.
+are reported and the session continues. A script, whether a file argument or
+piped on standard input, recovers from ordinary errors but aborts on an unknown
+word, so a typo fails the run with status 1 instead of being skipped. The
+`INCLUDE` word is stricter: it stops on any error.
 
 The REPL prompts with `ok>` when interpreting and `compiling>` while a
 definition is open. Type `BYE` to quit, or send end of input (Ctrl-D). Load a
