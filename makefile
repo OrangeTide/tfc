@@ -1,13 +1,98 @@
 FPC = fpc
 FPCFLAGS =
 
+# Install location. Override with PREFIX=... on the make command line.
+# On operating systems that support it, default to an XDG-style user path
+# under $HOME/.local. Windows has no such convention, so use its
+# per-user application data directory instead. Fall back to /usr/local.
+ifeq ($(OS),Windows_NT)
+    PREFIX ?= $(LOCALAPPDATA)/tfc
+else
+    UNAME_S := $(shell uname -s 2>/dev/null)
+    ifneq ($(filter Linux Darwin FreeBSD NetBSD OpenBSD DragonFly GNU%,$(UNAME_S)),)
+        PREFIX ?= $(HOME)/.local
+    else
+        PREFIX ?= /usr/local
+    endif
+endif
+
+# DESTDIR supports staged installs for packaging.
+DESTDIR ?=
+BINDIR ?= $(PREFIX)/bin
+DATADIR ?= $(PREFIX)/share/tfc
+DOCDIR ?= $(PREFIX)/share/doc/tfc
+APPDIR ?= $(PREFIX)/share/applications
+ICONDIR ?= $(PREFIX)/share/icons/hicolor
+
+INSTALL = install
+
+# Install a freedesktop launcher and icon on Linux and the BSDs. macOS and
+# Windows do not use .desktop files, so skip it there.
+ifneq ($(filter Linux FreeBSD NetBSD OpenBSD DragonFly GNU%,$(UNAME_S)),)
+    INSTALL_DESKTOP = install-desktop
+    UNINSTALL_DESKTOP = uninstall-desktop
+endif
+
 tfc: tfc.pas
 	$(FPC) $(FPCFLAGS) tfc.pas
 
 check: tfc
 	@sh tests/run.sh
 
+install: tfc $(INSTALL_DESKTOP)
+	$(INSTALL) -d $(DESTDIR)$(BINDIR)
+	$(INSTALL) -m 755 tfc $(DESTDIR)$(BINDIR)/tfc
+	$(INSTALL) -d $(DESTDIR)$(DATADIR)
+	$(INSTALL) -m 644 linalg.fth $(DESTDIR)$(DATADIR)/linalg.fth
+	$(INSTALL) -d $(DESTDIR)$(DOCDIR)
+	$(INSTALL) -m 644 tfc.md $(DESTDIR)$(DOCDIR)/tfc.md
+
+# Launcher and icon for freedesktop (Linux/BSD) environments. The Exec line is
+# rewritten to the installed binary so it works regardless of PATH or PREFIX.
+install-desktop:
+	$(INSTALL) -d $(DESTDIR)$(APPDIR)
+	sed 's|^Exec=tfc|Exec=$(BINDIR)/tfc|' packaging/tfc.desktop \
+	    > $(DESTDIR)$(APPDIR)/tfc.desktop
+	chmod 644 $(DESTDIR)$(APPDIR)/tfc.desktop
+	$(INSTALL) -d $(DESTDIR)$(ICONDIR)/scalable/apps
+	$(INSTALL) -m 644 packaging/tfc.svg $(DESTDIR)$(ICONDIR)/scalable/apps/tfc.svg
+	$(INSTALL) -d $(DESTDIR)$(ICONDIR)/256x256/apps
+	$(INSTALL) -m 644 packaging/tfc.png $(DESTDIR)$(ICONDIR)/256x256/apps/tfc.png
+
+uninstall: $(UNINSTALL_DESKTOP)
+	rm -f $(DESTDIR)$(BINDIR)/tfc
+	rm -f $(DESTDIR)$(DATADIR)/linalg.fth
+	rm -f $(DESTDIR)$(DOCDIR)/tfc.md
+	-rmdir $(DESTDIR)$(DATADIR) $(DESTDIR)$(DOCDIR)
+
+uninstall-desktop:
+	rm -f $(DESTDIR)$(APPDIR)/tfc.desktop
+	rm -f $(DESTDIR)$(ICONDIR)/scalable/apps/tfc.svg
+	rm -f $(DESTDIR)$(ICONDIR)/256x256/apps/tfc.png
+
+# The raster icon and Windows .ico are generated from the SVG but committed to
+# the repository, so a fresh checkout already has them. The SVG is an order-only
+# prerequisite: these rules only run when the target file is missing, not when
+# git gives the SVG a newer timestamp. Edit the SVG, then run `make regen-icons`
+# (or delete the files) to rebuild. Needs ImageMagick (convert) and icoutils.
+icons: packaging/tfc.png packaging/tfc.ico
+
+packaging/tfc.png: | packaging/tfc.svg
+	convert -background none packaging/tfc.svg -resize 256x256 $@
+
+packaging/tfc.ico: | packaging/tfc.svg
+	for s in 16 32 48 256; do \
+	    convert -background none packaging/tfc.svg -resize $${s}x$${s} packaging/tmp-$$s.png; \
+	done
+	icotool -c -o $@ \
+	    packaging/tmp-16.png packaging/tmp-32.png packaging/tmp-48.png packaging/tmp-256.png
+	rm -f packaging/tmp-*.png
+
+regen-icons:
+	rm -f packaging/tfc.png packaging/tfc.ico
+	$(MAKE) icons
+
 clean:
 	rm -f tfc tfc.o
 
-.PHONY: check clean
+.PHONY: check clean install install-desktop uninstall uninstall-desktop icons regen-icons

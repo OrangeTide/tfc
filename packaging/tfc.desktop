@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Typed Forth Calculator
+GenericName=Forth Calculator
+Comment=A typed FORTH-like REPL
+Exec=tfc
+Icon=tfc
+Terminal=true
+Categories=Utility;Calculator;
+Keywords=forth;calculator;repl;stack;
