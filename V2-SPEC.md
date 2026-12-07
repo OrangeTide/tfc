@@ -637,3 +637,14 @@ Progress:
   requires a neutral body. `I` and `J` push `Int` (loop-scoping them is a later
   refinement). Covered by new `tctest` cases, positive and negative. Still
   standalone.
+- **Step 4 done.** Quotations and higher-order typing. A `[: ... ;]` literal
+  infers its body's effect and pushes a value of that quotation type. `EXECUTE`
+  is a typed special form `( R (R -- S) -- S )`: the top must be a quotation
+  whose input matches the rest of the stack, and the result is its output, so a
+  higher-order `APPLY` ( `: APPLY EXECUTE ;` ) infers
+  `( R a ( R a -- S b ) -- S b )` style effects. This drove a correctness fix to
+  stack unification (recurse and re-normalize after each paired element, instead
+  of pairing then binding the tail, which could bind a row twice when an element
+  was itself a quotation). Nested quotation types inside a `( -- )` annotation
+  are not parsed yet; higher-order words rely on inference meanwhile. Covered by
+  new `tctest` cases.

@@ -126,6 +126,20 @@ begin
   Ok('begin-while', ': CW ( Int -- ) BEGIN DUP 0 > WHILE 1 - REPEAT DROP ;', '( R -- R )');
   Bad('until-nobool','BEGIN 1 UNTIL');           (* UNTIL body leaves Int, not Bool *)
 
+  (* --- step 4: quotations and EXECUTE --- *)
+
+  (* a quotation literal pushes a value of quotation type *)
+  Ok('quot-lit',    '[: 2 + ;]', '( R -- R ( S Int -- S Int ) )');
+  (* EXECUTE runs it: its input row matches the current stack *)
+  Ok('quot-exec',   '5 [: 2 + ;] EXECUTE', '( R -- R Int )');
+  (* APPLY is the polymorphic higher-order word, inferred (a quotation type in
+     an annotation is not parsed yet, so this relies on inference) *)
+  Ok('apply-use',   ': APPLY EXECUTE ; 5 [: 1 + ;] APPLY', '( R -- R Int )');
+  (* a quotation that just dups: executing it over an Int leaves two *)
+  Ok('quot-dup',    '7 [: DUP ;] EXECUTE', '( R -- R Int Int )');
+  (* EXECUTE on a non-quotation is rejected *)
+  Bad('exec-nonquot','5 EXECUTE');
+
   WriteLn;
   if Failures = 0 then
   begin

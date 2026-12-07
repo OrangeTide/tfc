@@ -291,38 +291,42 @@ begin
   Result := True;
 end;
 
+(* Drop the top element of a stack, returning the stack below it. Assumes the
+   stack has at least one explicit element. *)
+function DropTop(const s: TStackType): TStackType;
+var i: Integer;
+begin
+  Result.Row := s.Row;
+  SetLength(Result.Elems, Length(s.Elems) - 1);
+  for i := 0 to Length(s.Elems) - 2 do Result.Elems[i] := s.Elems[i];
+end;
+
+(* Unify two stacks from the top down. Each step re-normalizes, so a row bound
+   while unifying an element is seen expanded by the next step and never bound
+   twice. *)
 function UnifyStack(const a, b: TStackType): Boolean;
 var
   sa, sb: TStackType;
-  ma, mb, k, i: Integer;
-  extra: array of PTerm;
+  ma, mb: Integer;
 begin
   sa := NormStack(a);
   sb := NormStack(b);
   ma := Length(sa.Elems);
   mb := Length(sb.Elems);
-  k := ma; if mb < k then k := mb;
-  (* pair the top k elements *)
-  for i := 1 to k do
-    if not UnifyTerm(sa.Elems[ma - i], sb.Elems[mb - i]) then Exit(False);
-  if ma = mb then
+  if (ma > 0) and (mb > 0) then
+  begin
+    if not UnifyTerm(sa.Elems[ma - 1], sb.Elems[mb - 1]) then Exit(False);
+    Exit(UnifyStack(DropTop(sa), DropTop(sb)));
+  end;
+  if (ma = 0) and (mb = 0) then
   begin
     if sa.Row = sb.Row then Exit(True);
-    Result := BindRow(sa.Row, [], sb.Row);
-  end
-  else if ma > mb then
-  begin
-    (* sa has (ma-mb) extra elements at the bottom; sb's row absorbs them *)
-    SetLength(extra, ma - mb);
-    for i := 0 to (ma - mb) - 1 do extra[i] := sa.Elems[i];
-    Result := BindRow(sb.Row, extra, sa.Row);
-  end
-  else
-  begin
-    SetLength(extra, mb - ma);
-    for i := 0 to (mb - ma) - 1 do extra[i] := sb.Elems[i];
-    Result := BindRow(sa.Row, extra, sb.Row);
+    Exit(BindRow(sa.Row, [], sb.Row));
   end;
+  if ma = 0 then
+    Result := BindRow(sa.Row, sb.Elems, sb.Row)   (* sa is a bare row; absorb sb *)
+  else
+    Result := BindRow(sb.Row, sa.Elems, sa.Row);
 end;
 
 (* --- fresh instantiation of a signature template --- *)
@@ -754,6 +758,30 @@ begin
   Result := False;
 end;
 
+(* Return the top element of a stack and the stack below it. If the stack has no
+   explicit top (just a row variable), the row is grown by one fresh element so
+   a word like EXECUTE can still name the top that an argument supplies. *)
+procedure EnsureTop(const s: TStackType; out top: PTerm; out rest: TStackType);
+var ns: TStackType; a: PTerm; R2, i: Integer;
+begin
+  ns := NormStack(s);
+  if Length(ns.Elems) = 0 then
+  begin
+    a := FreshElem; R2 := FreshRow;
+    RowBound[ns.Row] := True;
+    RowVal[ns.Row] := Stk(R2, [a]);
+    top := a;
+    rest.Row := R2; SetLength(rest.Elems, 0);
+  end
+  else
+  begin
+    top := ns.Elems[High(ns.Elems)];
+    rest.Row := ns.Row;
+    SetLength(rest.Elems, Length(ns.Elems) - 1);
+    for i := 0 to Length(ns.Elems) - 2 do rest.Elems[i] := ns.Elems[i];
+  end;
+end;
+
 (* Compose a sequence of tokens into run, handling literals, words, and the
    control-flow constructs, until a token in stops is seen at this level (its
    name is returned in stopTok, with i left pointing at it) or the tokens run
@@ -764,7 +792,8 @@ function ComposeSeq(run: PEffect; const defName: ShortString; defSig: PEffect;
   out err: AnsiString): Boolean;
 var
   utok, st: ShortString;
-  thenE, elseE, condE, bodyE: PEffect;
+  thenE, elseE, condE, bodyE, qbody, pushE: PEffect;
+  top: PTerm; rest: TStackType; qterm: PTerm; qeff: PEffect; Rp: Integer;
 begin
   stopTok := ''; err := '';
   while i < n do
@@ -845,6 +874,32 @@ begin
       if not UnifyStack(bodyE^.Inp, bodyE^.Outp) then
       begin err := 'DO/LOOP body must be stack-neutral: ' + UnifyErr; Exit(False); end;
       if not ComposeEffect(run, Neutral(bodyE^.Inp), err) then Exit(False);
+    end
+    else if utok = '[:' then
+    begin
+      Inc(i);
+      qbody := IdentityEffect;
+      if not ComposeSeq(qbody, defName, defSig, toks, n, i, [';]'], st, err) then Exit(False);
+      if st <> ';]' then begin err := '[: without ;]'; Exit(False); end;
+      Inc(i);
+      (* push the quotation's own effect as a value of quotation type *)
+      qterm := MkQuot(ApplyEffect(qbody));
+      Rp := FreshRow;
+      pushE := NewEffect(Stk(Rp, []), Stk(Rp, [qterm]));
+      if not ComposeEffect(run, pushE, err) then Exit(False);
+    end
+    else if utok = 'EXECUTE' then
+    begin
+      Inc(i);
+      (* ( R (R -- S) -- S ): the top must be a quotation whose input matches
+         the rest of the stack; the result is that quotation's output. *)
+      EnsureTop(run^.Outp, top, rest);
+      qeff := NewEffect(Stk(FreshRow, []), Stk(FreshRow, []));
+      if not UnifyTerm(top, MkQuot(qeff)) then
+      begin err := 'EXECUTE needs a quotation: ' + UnifyErr; Exit(False); end;
+      if not UnifyStack(rest, qeff^.Inp) then
+      begin err := 'EXECUTE quotation input does not match the stack: ' + UnifyErr; Exit(False); end;
+      run^.Outp := qeff^.Outp;
     end
     else
     begin
