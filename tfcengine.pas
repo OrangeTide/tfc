@@ -39,6 +39,20 @@ function RunScriptStream(var F: Text; ShowPrompt: Boolean): Boolean;
    Returns False if an unknown word aborted the run; raises on open failure. *)
 function RunScriptFile(const FileName: String): Boolean;
 
+(* Return the engine to its pristine post-InitEngine state: clear the stacks and
+   compile state, reset the heap, object store, number base, and metacompiler,
+   and drop every user definition (words, vocabularies, variables, object types)
+   so a long-running host can start a fresh session. The built-in and prelude
+   vocabulary and any baked-in library remain. A small bounded amount of memory
+   from the dropped definitions is not individually reclaimed (see the notes on
+   FreeWord); the base engine is reclaimed by the OS at process exit. *)
+procedure ResetEngine;
+
+(* Tear the engine down when a host is finished with it. Equivalent to
+   ResetEngine: user state is released and the base engine stays ready for
+   reuse without another InitEngine. *)
+procedure ShutdownEngine;
+
 type
   (* A host assigns this to capture everything the engine prints. It receives
      each chunk of output text as the engine emits it. When nil (the default),
@@ -5651,6 +5665,18 @@ begin
   Rewrite(EngineOut);
 end;
 
+(* Baseline captured at the end of InitEngine: the pristine dictionary head, the
+   heap and target high-water marks, and the lengths of the growable registries.
+   ResetEngine rewinds to these to drop everything a user defined afterward. *)
+var
+  BaseForthHead: PWord = nil;
+  BaseHeapPtr: Integer = 0;
+  BaseHeapSymbols: PHeapSymbol = nil;
+  BaseObjTypesLen: Integer = 0;
+  BaseSelectorsLen: Integer = 0;
+  BaseTargetHead: PTargetWord = nil;
+  BaseTargetHeapPtr: Integer = 0;
+
 (* Build the full engine state. The one entry point a host calls at startup. *)
 procedure InitEngine;
 begin
@@ -5660,6 +5686,14 @@ begin
   InitTargetDict;
   LoadPrelude;
   LoadUserLib;
+  (* Remember the pristine state so ResetEngine can return to it. *)
+  BaseForthHead := ForthWordList^.Head;
+  BaseHeapPtr := HeapPtr;
+  BaseHeapSymbols := HeapSymbols;
+  BaseObjTypesLen := Length(ObjTypes);
+  BaseSelectorsLen := Length(Selectors);
+  BaseTargetHead := TargetDict;
+  BaseTargetHeapPtr := TargetHeapPtr;
 end;
 
 (* Reset the engine to a clean top-level state after an error. *)
@@ -5776,6 +5810,101 @@ begin
   finally
     CloseFile(F);
   end;
+end;
+
+(* Free a dropped user word and the memory its Param owns. Colon bodies and the
+   value cells behind CONSTANT/VALUE/DEFER are reclaimed, including any string a
+   cell holds; other Param kinds own no separate heap. Not freed here (a small
+   bounded residual per reset): method bodies, user vocabulary lists, CREATE
+   data, and object-store strings. *)
+procedure FreeWord(w: PWord);
+begin
+  if w^.Code = TWordProc(@OpDoCol) then
+  begin
+    if w^.Param <> nil then FreeMem(w^.Param);
+  end
+  else if (w^.Code = TWordProc(@OpConstRuntime)) or
+          (w^.Code = TWordProc(@OpValueRuntime)) or
+          (w^.Code = TWordProc(@OpDeferRuntime)) then
+  begin
+    if w^.Param <> nil then
+    begin
+      FreeValue(PForthValue(w^.Param)^);
+      Dispose(PForthValue(w^.Param));
+    end;
+  end;
+  Dispose(w);
+end;
+
+procedure ResetEngine;
+var
+  w, nxt: PWord;
+  hs, hnxt: PHeapSymbol;
+  tw, tnxt: PTargetWord;
+begin
+  (* Transient state: stacks, compile buffers, locals, quotations, and the
+     target and object compile flags. *)
+  ResetAfterError(0);
+  CompilePtr := 0;
+  BranchFixupCount := 0;
+  CompMethodType := -1;
+  CompMethodSel := '';
+  StructOffset := 0;
+  EngineRunning := False;
+  IP := nil;
+  TargetDefName := '';
+
+  (* Drop user words from the FORTH list back to the pristine head and restore
+     the search order. Words in user-created vocabularies become unreachable. *)
+  w := ForthWordList^.Head;
+  while (w <> nil) and (w <> BaseForthHead) do
+  begin
+    nxt := w^.Prev;
+    FreeWord(w);
+    w := nxt;
+  end;
+  ForthWordList^.Head := BaseForthHead;
+  CurrentWordList := ForthWordList;
+  SearchOrderCount := 1;
+  SearchOrder[1] := ForthWordList;
+
+  (* Named heap allocations (VARIABLE, BUFFER:, ...) added by the user. *)
+  hs := HeapSymbols;
+  while (hs <> nil) and (hs <> BaseHeapSymbols) do
+  begin
+    hnxt := hs^.Prev;
+    Dispose(hs);
+    hs := hnxt;
+  end;
+  HeapSymbols := BaseHeapSymbols;
+
+  (* Byte heap, object store, and the object type and method registries. *)
+  HeapPtr := BaseHeapPtr;
+  InitHeap;
+  ObjStorePtr := 0;
+  SetLength(ObjFreeList, 0);
+  SetLength(ObjTypes, BaseObjTypesLen);
+  SetLength(Selectors, BaseSelectorsLen);
+
+  (* Metacompiler target image and dictionary. *)
+  tw := TargetDict;
+  while (tw <> nil) and (tw <> BaseTargetHead) do
+  begin
+    tnxt := tw^.Prev;
+    Dispose(tw);
+    tw := tnxt;
+  end;
+  TargetDict := BaseTargetHead;
+  TargetHeapPtr := BaseTargetHeapPtr;
+
+  (* Editor buffer and number base. *)
+  EdBuffer.LineCount := 0;
+  if BaseVarAddr >= 0 then PInteger(@Heap[BaseVarAddr])^ := 10;
+end;
+
+procedure ShutdownEngine;
+begin
+  ResetEngine;
 end;
 
 end.

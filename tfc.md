@@ -89,6 +89,11 @@ The engine raises exceptions rather than calling `Halt`, so the host keeps
 control of its own lifecycle. `RunScriptStream` and `RunScriptFile` run whole
 scripts.
 
+`ResetEngine` returns the engine to its freshly-initialized state, dropping every
+user definition so a long-running host can start a clean session; the built-in
+words, the prelude, and any baked-in library remain. `ShutdownEngine` is the
+same, for a host that is finished with the engine.
+
 To capture everything the engine prints, assign the `TfcOnOutput` hook. It
 receives each chunk of output as the engine emits it; while it is set, nothing
 goes to standard output. Clear it (set it to `nil`) to send output back to the

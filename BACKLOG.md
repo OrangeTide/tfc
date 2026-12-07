@@ -365,9 +365,20 @@ load) and piped/file script runs still read their own `Text` and ignore the
 hook, so script and `make check` behavior is unchanged. Verified by the suite
 and a demo that drives the REPL entirely through the input and output hooks.
 
+**Increment 4 done (reset/shutdown).** `ResetEngine` returns the engine to its
+pristine post-`InitEngine` state: it clears the stacks and compile state, resets
+the byte heap, object store, number base, and metacompiler target, and drops
+every user definition (words, vocabularies, variables, object types) back to a
+baseline captured at the end of `InitEngine`. The built-in and prelude vocabulary
+and any baked-in library stay. `ShutdownEngine` is the teardown alias. Dropped
+dictionary words and their bodies and value cells (including held strings) are
+freed; a small bounded residual (method bodies, user vocabulary lists, CREATE
+data, object-store strings) is not individually reclaimed, by design. Verified
+by the suite, a reset demo (user defs gone, base engine intact, redefine works),
+and a 5000-cycle define/reset stress run with no leak-driven failure or
+corruption.
+
 Remaining work:
-- A `ShutdownEngine` / reset entry so a long-running host can tear down or
-  re-init cleanly (no teardown exists today; the OS reclaims on exit).
 - Richer API as needs appear: `ExecuteWord`, pushing and popping values from the
   stacks, and `SaveImage` / `LoadImage` once goal 2 lands.
 - `LoadUserLib` and `ProcessLine` (goal 1) are the seed of a future `LoadSource`
