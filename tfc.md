@@ -87,7 +87,10 @@ end.
 
 The engine raises exceptions rather than calling `Halt`, so the host keeps
 control of its own lifecycle. `RunScriptStream` and `RunScriptFile` run whole
-scripts.
+scripts. `Eval` runs a multi-line source string with errors contained (returning
+a result code, stopping at the first error), and `LoadSource` loads a block of
+source, raising on the first error with its line number (and resetting to a
+clean top-level state) for a host that wants exceptions.
 
 `ResetEngine` returns the engine to its freshly-initialized state, dropping every
 user definition so a long-running host can start a clean session; the built-in

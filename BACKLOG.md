@@ -435,9 +435,15 @@ and a user word by name, round-trip integers, reals, and a string).
 unit (goal 2 above), so a host can snapshot and restore a session's user state,
 not only run it. `LoadImage` resets the engine and rebuilds on the pristine base.
 
+**Increment 7 done (source API).** `Eval ( source -- result )` runs a multi-line
+source string with errors contained (one `RunProtected` per line, stopping at the
+first error), and `LoadSource` loads a block raising on the first error with its
+line number after resetting to a clean state. Both take an `AnsiString`, so a
+source is not capped at the 255-char `ShortString` line limit (individual lines
+still are). These are the ergonomic names the earlier increments anticipated over
+`ProcessLine`.
+
 Remaining work:
 - Extend image coverage to the currently refused constructs (quotations and xt
   literals, DOES>, the object system, user vocabularies) if a full live-state
   image is wanted.
-- `LoadUserLib` and `ProcessLine` (goal 1) are the seed of a future `LoadSource`
-  and `Eval`.

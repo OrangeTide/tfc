@@ -30,6 +30,18 @@ procedure InitEngine;
    embedding entry point: an error is reported and contained, never fatal. *)
 function RunProtected(const Code: String): TRunResult;
 
+(* Evaluate a source string that may span several lines, protected: each line is
+   run in order (so a colon definition may continue across lines), and the first
+   line that errors stops the run and returns its result, rrOk when all succeed.
+   Lines over 255 characters are truncated, as in the prelude. *)
+function Eval(const Source: AnsiString): TRunResult;
+
+(* Load a block of source (for example a library) line by line, raising on the
+   first error with the line number, after resetting the engine to a clean
+   top-level state so a caught failure leaves it usable. Use Eval instead when
+   you want contained, non-raising evaluation. *)
+procedure LoadSource(const Source: AnsiString);
+
 (* Read and evaluate lines from a text stream until BYE or end of input.
    ShowPrompt drives the interactive prompt. Returns False if a script run was
    aborted by an unknown word. *)
@@ -6797,6 +6809,69 @@ begin
       ResetAfterError(SavedDSP);
       Result := rrError;
     end;
+  end;
+end;
+
+function Eval(const Source: AnsiString): TRunResult;
+var
+  i, n: Integer;
+  line: AnsiString;
+  r: TRunResult;
+begin
+  (* Run each line through RunProtected, stopping at the first error. *)
+  Result := rrOk;
+  n := Length(Source);
+  line := '';
+  for i := 1 to n do
+  begin
+    if Source[i] = #10 then
+    begin
+      if (Length(line) > 0) and (line[Length(line)] = #13) then
+        SetLength(line, Length(line) - 1);
+      r := RunProtected(line);
+      if r <> rrOk then Exit(r);
+      line := '';
+    end
+    else
+      line := line + Source[i];
+  end;
+  if Length(line) > 0 then
+  begin
+    if line[Length(line)] = #13 then SetLength(line, Length(line) - 1);
+    Result := RunProtected(line);
+  end;
+end;
+
+procedure LoadSource(const Source: AnsiString);
+var
+  i, n, lineNo: Integer;
+  line: AnsiString;
+begin
+  n := Length(Source);
+  line := '';
+  lineNo := 0;
+  i := 1;
+  while i <= n + 1 do
+  begin
+    if (i > n) or (Source[i] = #10) then
+    begin
+      if (Length(line) > 0) and (line[Length(line)] = #13) then
+        SetLength(line, Length(line) - 1);
+      Inc(lineNo);
+      try
+        ProcessLine(line);
+      except
+        on E: Exception do
+        begin
+          ResetAfterError(0);
+          raise Exception.CreateFmt('LoadSource line %d: %s', [lineNo, E.Message]);
+        end;
+      end;
+      line := '';
+    end
+    else
+      line := line + Source[i];
+    Inc(i);
   end;
 end;
 
