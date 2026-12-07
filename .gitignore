@@ -3,6 +3,7 @@
 /tfcengine.o
 /tfcengine.ppu
 /userlib.inc
+/version.inc
 tests/*.tmp
 tests/*.blk
 tests/*.tgt

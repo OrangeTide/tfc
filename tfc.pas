@@ -17,7 +17,15 @@ uses
   {$IFDEF WINDOWS}, windows{$ENDIF};
 
 const
-  TFC_VERSION = 'tfc (Typed Forth Calculator) v1';
+  (* The release number is the single source of truth in the VERSION file; the
+     makefile generates version.inc (one Pascal const) from it, so -V and the
+     banner always report the built version with no hand-edited literal. The
+     language milestone (v1 dynamic, v2 static) is a separate axis and stays a
+     literal here, since it tracks the language, not a release. *)
+  {$I version.inc}
+  TFC_LANG = 'v1';
+  TFC_VERSION = 'tfc (Typed Forth Calculator) ' + TFC_RELEASE +
+                ' (language ' + TFC_LANG + ')';
 
 (* Is standard input an interactive terminal (rather than a pipe or file)? *)
 function StdinIsTTY: Boolean;
@@ -35,6 +43,7 @@ end;
 
 procedure PrintBanner;
 begin
+  WriteLn(TFC_VERSION);
   WriteLn('Complete Typed Dual-Stack Direct-Threaded Forth Engine Ready.');
   WriteLn('Enter Forth commands (e.g. 10 2.5 + . or : SQUARE DUP * ; 5 SQUARE .)');
   WriteLn('Enter ''BYE'' to quit.');

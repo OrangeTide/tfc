@@ -53,9 +53,17 @@ userlib.inc:
 	@echo "Baked $(LIB) into tfc."
 endif
 
+# The release version is kept in the VERSION file, the single source of truth.
+# version.inc is a generated Pascal const included by tfc.pas; it is gitignored,
+# so a fresh checkout regenerates it from VERSION and nothing generated is
+# committed. Bump the release by editing VERSION. The language milestone (v1/v2)
+# is separate and lives in tfc.pas.
+version.inc: VERSION
+	@printf "  TFC_RELEASE = '%s';\n" "$$(tr -d ' \t\r\n' < VERSION)" > $@
+
 # The engine lives in the tfcengine unit; tfc.pas is the thin CLI front end.
 # FPC compiles the used unit automatically. userlib.inc is included by the unit.
-tfc: tfc.pas tfcengine.pas userlib.inc
+tfc: tfc.pas tfcengine.pas userlib.inc version.inc
 	$(FPC) $(FPCFLAGS) tfc.pas
 
 check: tfc
@@ -115,6 +123,6 @@ regen-icons:
 	$(MAKE) icons
 
 clean:
-	rm -f tfc tfc.o tfcengine.o tfcengine.ppu userlib.inc
+	rm -f tfc tfc.o tfcengine.o tfcengine.ppu userlib.inc version.inc
 
 .PHONY: check clean install install-desktop uninstall uninstall-desktop icons regen-icons
