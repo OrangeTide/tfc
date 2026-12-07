@@ -356,13 +356,16 @@ the inspection words use and kept the rewrite mechanical. Writes to explicit
 files (SAVE-BUF, block-editor save) stay on their own handles. Verified by the
 full suite (exact output unchanged) and a capture demo.
 
+**Increment 3 done (input indirection).** Interactive input now goes through
+`EngineReadLn`, which calls the `TfcOnInput` hook when a host set one (returning
+False to end input) and otherwise reads standard input. The REPL loop uses it
+when run with prompts, and both block editors use it, so a host can drive the
+interactive loop line by line with no stream. File reads (INCLUDE, block-file
+load) and piped/file script runs still read their own `Text` and ignore the
+hook, so script and `make check` behavior is unchanged. Verified by the suite
+and a demo that drives the REPL entirely through the input and output hooks.
+
 Remaining work:
-- Input indirection. The interactive `ReadLn` sites (the REPL loop reads the
-  stream passed to `RunScriptStream`, the block editor reads standard input)
-  still read a `Text`. An embedder today supplies input by calling
-  `RunProtected` per line or `RunScriptStream` with its own stream, which covers
-  most hosts; a `TfcOnInput` hook would cover a host driving the interactive
-  loop without a stream.
 - A `ShutdownEngine` / reset entry so a long-running host can tear down or
   re-init cleanly (no teardown exists today; the OS reclaims on exit).
 - Richer API as needs appear: `ExecuteWord`, pushing and popping values from the

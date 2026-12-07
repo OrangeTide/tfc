@@ -47,8 +47,16 @@ type
      its own text stream. *)
   TTfcOutputHook = procedure(const Chunk: AnsiString);
 
+  (* A host assigns this to supply interactive input: the REPL loop (when run
+     with prompts) and the block editors call it for each line. It returns False
+     to signal end of input, which ends the loop cleanly. When nil (the
+     default), interactive input is read from standard input. File reading
+     (INCLUDE, loading a block file) always uses the file, never this hook. *)
+  TTfcInputHook = function(out Line: AnsiString): Boolean;
+
 var
   TfcOnOutput: TTfcOutputHook = nil;
+  TfcOnInput: TTfcInputHook = nil;
 
 implementation
 
@@ -60,6 +68,31 @@ var
      Declared here so every output site in the unit can reach it; its handler
      functions and setup are defined with InitEngine below. *)
   EngineOut: Text;
+
+(* Fetch one line of interactive input: the TfcOnInput hook when a host set one
+   (returning False to end input), otherwise standard input (returning False at
+   end of file). File reads use their own handle and never come here. *)
+function EngineReadLn(out Line: String): Boolean;
+var
+  A: AnsiString;
+begin
+  if Assigned(TfcOnInput) then
+  begin
+    A := '';
+    Result := TfcOnInput(A);
+    if Result then Line := A else Line := '';
+  end
+  else if Eof(Input) then
+  begin
+    Line := '';
+    Result := False;
+  end
+  else
+  begin
+    ReadLn(Input, Line);
+    Result := True;
+  end;
+end;
 
 type
   TForthType = (ftInteger, ftDouble, ftReal, ftString, ftCodeAddr, ftDataAddr, ftObject);
@@ -2779,7 +2812,7 @@ begin
   while True do
   begin
     Write(EngineOut, EdBuffer.LineCount + 1:3, ': ');
-    ReadLn(LineInput);
+    if not EngineReadLn(LineInput) then Break;
     if UpperCase(Trim(LineInput)) = 'END' then Break;
 
     if EdBuffer.LineCount < MAX_EDITOR_LINES then
@@ -3602,7 +3635,7 @@ begin
       WriteLn(EngineOut, r:2, ': |', GetBlockLine(r), '|');
     WriteLn(EngineOut, '------------------------------------------------------------------');
     Write(EngineOut, 'Block #', TargetNum, ' > ');
-    ReadLn(InputLine);
+    if not EngineReadLn(InputLine) then Break;
 
     InputLine := Trim(InputLine);
     if UpperCase(InputLine) = 'QUIT' then Break;
@@ -5695,13 +5728,26 @@ begin
       if State = 0 then Write(EngineOut, 'ok> ') else Write(EngineOut, 'compiling> ');
     end;
     (* End of input (piped script ends, file ends, or Ctrl-D at the terminal):
-       stop cleanly instead of spinning on empty reads forever. *)
-    if Eof(F) then
+       stop cleanly instead of spinning on empty reads forever. An interactive
+       session with a host input hook takes its lines from the hook; scripts and
+       files always read the stream F, never the hook. *)
+    if ShowPrompt and Assigned(TfcOnInput) then
     begin
-      if ShowPrompt then WriteLn(EngineOut);
-      Break;
+      if not EngineReadLn(InputLine) then
+      begin
+        WriteLn(EngineOut);
+        Break;
+      end;
+    end
+    else
+    begin
+      if Eof(F) then
+      begin
+        if ShowPrompt then WriteLn(EngineOut);
+        Break;
+      end;
+      ReadLn(F, InputLine);
     end;
-    ReadLn(F, InputLine);
     if UpperCase(Trim(InputLine)) = 'BYE' then Break;
     if (RunProtected(InputLine) = rrUnknownWord) and (not ShowPrompt) then
     begin

@@ -104,8 +104,19 @@ begin
 end.
 ```
 
-Input is not hooked: supply it by calling `RunProtected` per line, or
-`RunScriptStream` with your own text stream.
+Supply input the same way: assign the `TfcOnInput` hook and the REPL loop (run
+with prompts) and the block editors take each line from it, returning `False` to
+end input. A host can then drive an interactive session with no stream at all.
+You can also supply input without a hook by calling `RunProtected` per line, or
+`RunScriptStream` with your own text stream. File reads (`INCLUDE`, loading a
+block file) always read the file and ignore the hook.
+
+```pascal
+function Feed(out Line: AnsiString): Boolean; { return next line, False to stop }
+...
+  TfcOnInput := @Feed;
+  RunScriptStream(Input, True);  { REPL loop, but lines come from Feed }
+```
 
 ## Values and types
 
