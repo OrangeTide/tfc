@@ -669,8 +669,10 @@ A type is open by default, so methods may be attached at any time. `SEALED TYPE`
 closes it, after which `M:` on that type is rejected. `COPY ( obj -- obj2 )`
 clones an instance, one level deep (string fields are copied, a field holding
 another object is shared). `FREE ( obj -- )` reclaims an instance; the same
-`FREE` word also frees byte-heap allocations. Lifetime is manual: a freed object
-leaves other handles to it dangling.
+`FREE` word also frees byte-heap allocations. Lifetime is manual, but using a
+freed object is caught, not silent: a handle to a freed instance (or re-freeing
+one, or a stale handle to a slot that a newer object has since reused) is
+rejected as a use-after-free rather than reading or corrupting other state.
 
 ## Example: vectors and matrices
 

@@ -334,6 +334,18 @@ type
     Size: Integer;
   end;
 
+  (* Liveness record for the object-store block that starts at a given cell.
+     Gen is a generation counter bumped on every FREE and stamped into the high
+     bits of an object handle; comparing it catches a handle to a block that has
+     since been freed or reused (use-after-free), which a plain liveness flag
+     cannot once the block is handed to a new object. *)
+  TObjSlotInfo = record
+    Live: Boolean;
+    Size: Integer;      (* cells in the live block, for bounds checking *)
+    Tid: Integer;       (* type id of the live block *)
+    Gen: LongWord;      (* generation of the block at this base *)
+  end;
+
 const
   HEADER_SIZE = SizeOf(TBlockHeader);
 
@@ -430,6 +442,7 @@ var
 
   (* Object system state. *)
   ObjStore: array[0..OBJ_STORE_SIZE - 1] of TForthValue;  (* value-cell heap *)
+  ObjSlots: array[0..OBJ_STORE_SIZE - 1] of TObjSlotInfo;  (* per-base liveness *)
   ObjStorePtr: Integer = 0;
   ObjFreeList: array of TObjFreeBlock;  (* reclaimed blocks, reused by size *)
   ObjTypes: array of TObjTypeDesc;    (* type id = index *)
@@ -596,6 +609,44 @@ begin
   Result.VType := ftObject;
   Result.ObjType := typeId;
   Result.ObjIndex := index;
+end;
+
+(* An object handle packs the base slot in the low 16 bits of ObjIndex and the
+   block's generation in the high 16 bits. The object store is 65536 cells, so a
+   base fits in 16 bits. *)
+function EncodeObjIndex(base: Integer): Integer;
+begin
+  Result := Integer((LongWord(base) and $FFFF) or ((ObjSlots[base].Gen and $FFFF) shl 16));
+end;
+
+function DecodeObjBase(objIndex: Integer): Integer;
+begin
+  Result := Integer(LongWord(objIndex) and $FFFF);
+end;
+
+(* Validate an object handle before use and return its base slot. A handle whose
+   block is no longer live, or whose generation no longer matches the block's,
+   is a use-after-free (including a double free, and a stale handle to a slot
+   that has since been handed to a new object); it is rejected rather than
+   silently reading or corrupting unrelated state. op names the operation for
+   the error message. *)
+function ValidateObj(const v: TForthValue; const op: ShortString): Integer;
+var
+  base, genTag: Integer;
+begin
+  base := DecodeObjBase(v.ObjIndex);
+  genTag := Integer((LongWord(v.ObjIndex) shr 16) and $FFFF);
+  if (base < 0) or (base >= OBJ_STORE_SIZE) then
+    raise Exception.Create(op + ': invalid object handle');
+  if (v.ObjType < 0) or (v.ObjType > High(ObjTypes)) then
+    raise Exception.Create(op + ': invalid object handle');
+  if not ObjSlots[base].Live then
+    raise Exception.Create(op + ': use after free (object already freed)');
+  if Integer(ObjSlots[base].Gen and $FFFF) <> genTag then
+    raise Exception.Create(op + ': use after free (stale object handle)');
+  if ObjSlots[base].Tid <> v.ObjType then
+    raise Exception.Create(op + ': object handle type mismatch');
+  Result := base;
 end;
 
 (* --- Stack Operations --- *)
@@ -928,7 +979,7 @@ begin
     ftString:   if v.StrPtr <> nil then Result := v.StrPtr^ else Result := '';
     ftDataAddr: Result := '$' + IntToHex(v.DataAddr, 4);
     ftCodeAddr: Result := '$' + IntToHex(PtruInt(v.CodeAddr), 8);
-    ftObject:   Result := '<obj ' + IntToStr(v.ObjType) + ':' + IntToStr(v.ObjIndex) + '>';
+    ftObject:   Result := '<obj ' + IntToStr(v.ObjType) + ':' + IntToStr(DecodeObjBase(v.ObjIndex)) + '>';
   else
     Result := '';
   end;
@@ -3172,17 +3223,22 @@ end;
 procedure OpFieldGet;
 var
   obj: TForthValue;
+  base, offset: Integer;
 begin
   obj := PopD;
   if obj.VType <> ftObject then raise Exception.Create('field read: receiver is not an object');
-  PushD(CloneValue(ObjStore[obj.ObjIndex + Integer(PtrUInt(W^.Param))]));
+  base := ValidateObj(obj, 'field read');
+  offset := Integer(PtrUInt(W^.Param));
+  if (offset < 0) or (offset >= ObjSlots[base].Size) then
+    raise Exception.Create('field read: field out of range');
+  PushD(CloneValue(ObjStore[base + offset]));
 end;
 
 (* Field setter primitive: ( value obj -- ). *)
 procedure OpFieldSet;
 var
   obj, val: TForthValue;
-  cell: Integer;
+  base, offset: Integer;
 begin
   obj := PopD;
   val := PopD;
@@ -3191,9 +3247,17 @@ begin
     FreeValue(val);
     raise Exception.Create('field write: receiver is not an object');
   end;
-  cell := obj.ObjIndex + Integer(PtrUInt(W^.Param));
-  FreeValue(ObjStore[cell]);
-  ObjStore[cell] := CloneValue(val);
+  try
+    base := ValidateObj(obj, 'field write');
+    offset := Integer(PtrUInt(W^.Param));
+    if (offset < 0) or (offset >= ObjSlots[base].Size) then
+      raise Exception.Create('field write: field out of range');
+  except
+    FreeValue(val);
+    raise;
+  end;
+  FreeValue(ObjStore[base + offset]);
+  ObjStore[base + offset] := CloneValue(val);
   FreeValue(val);
 end;
 
@@ -3213,6 +3277,7 @@ begin
   if DSP < 1 then raise Exception.Create('method ' + Selectors[sidx].SName + ': empty stack');
   if DStack[DSP].VType <> ftObject then
     raise Exception.Create('method ' + Selectors[sidx].SName + ': receiver is not an object');
+  ValidateObj(DStack[DSP], 'method ' + Selectors[sidx].SName);
   tid := DStack[DSP].ObjType;
   impl := FindMethod(sidx, tid);
   if impl = nil then
@@ -3268,21 +3333,30 @@ end;
 
 (* Allocate a run of `slots` cells, reusing a reclaimed block of the same size
    if one is on the free list, otherwise extending the store. *)
-function AllocObjBlock(slots: Integer): Integer;
+function AllocObjBlock(slots, tid: Integer): Integer;
 var
   i: Integer;
 begin
+  Result := -1;
   for i := 0 to High(ObjFreeList) do
     if ObjFreeList[i].Size = slots then
     begin
       Result := ObjFreeList[i].Base;
       ObjFreeList[i] := ObjFreeList[High(ObjFreeList)];
       SetLength(ObjFreeList, Length(ObjFreeList) - 1);
-      Exit;
+      Break;
     end;
-  if ObjStorePtr + slots > OBJ_STORE_SIZE then raise Exception.Create('object store full');
-  Result := ObjStorePtr;
-  Inc(ObjStorePtr, slots);
+  if Result < 0 then
+  begin
+    if ObjStorePtr + slots > OBJ_STORE_SIZE then raise Exception.Create('object store full');
+    Result := ObjStorePtr;
+    Inc(ObjStorePtr, slots);
+  end;
+  (* Mark the block live. Gen carries over from any prior life of this base, so
+     an old handle to it no longer validates. *)
+  ObjSlots[Result].Live := True;
+  ObjSlots[Result].Size := slots;
+  ObjSlots[Result].Tid := tid;
 end;
 
 (* NEW ( typeid -- obj ) allocate a zeroed instance in the object store.  If the
@@ -3299,9 +3373,9 @@ begin
   tid := v.IntVal;
   if (tid < 0) or (tid > High(ObjTypes)) then raise Exception.Create('NEW: unknown type');
   slots := ObjTypes[tid].SlotCount;
-  base := AllocObjBlock(slots);
+  base := AllocObjBlock(slots, tid);
   for i := 0 to slots - 1 do ObjStore[base + i] := MakeInt(0);
-  PushD(MakeObject(tid, base));
+  PushD(MakeObject(tid, EncodeObjIndex(base)));
 
   sidx := FindSelectorIndex('.INIT');
   if sidx >= 0 then
@@ -3325,13 +3399,13 @@ begin
     FreeValue(v);
     raise Exception.Create('COPY requires an object');
   end;
+  base := ValidateObj(v, 'COPY');
   tid := v.ObjType;
-  base := v.ObjIndex;
   slots := ObjTypes[tid].SlotCount;
-  newBase := AllocObjBlock(slots);
+  newBase := AllocObjBlock(slots, tid);
   for i := 0 to slots - 1 do
     ObjStore[newBase + i] := CloneValue(ObjStore[base + i]);
-  PushD(MakeObject(tid, newBase));
+  PushD(MakeObject(tid, EncodeObjIndex(newBase)));
 end;
 
 (* SEALED <TYPE> ( -- ) forbid further method attachment to a type. *)
@@ -3487,19 +3561,23 @@ begin
   vAddr := PopD;
 
   (* An object: free its slots (releasing any string values) and return the
-     block to the object free list for reuse.  Manual lifetime, so freeing an
-     object leaves any remaining handles to it dangling. *)
+     block to the object free list for reuse.  Lifetime is manual, but a stale
+     handle is caught: the generation bumped here makes any surviving handle to
+     this base fail ValidateObj, so a use-after-free raises instead of silently
+     touching reused state. *)
   if vAddr.VType = ftObject then
   begin
-    if (vAddr.ObjType < 0) or (vAddr.ObjType > High(ObjTypes)) then
-      raise Exception.Create('FREE: invalid object');
-    slots := ObjTypes[vAddr.ObjType].SlotCount;
-    base := vAddr.ObjIndex;
+    base := ValidateObj(vAddr, 'FREE');
+    slots := ObjSlots[base].Size;
     for i := 0 to slots - 1 do
     begin
       FreeValue(ObjStore[base + i]);
       ObjStore[base + i] := MakeInt(0);
     end;
+    (* Mark dead and bump the generation so any surviving handle to this base,
+       including one to a future object that reuses it, fails validation. *)
+    ObjSlots[base].Live := False;
+    ObjSlots[base].Gen := ObjSlots[base].Gen + 1;
     n := Length(ObjFreeList);
     SetLength(ObjFreeList, n + 1);
     ObjFreeList[n].Base := base;
@@ -6705,6 +6783,7 @@ begin
   InitHeap;
   ObjStorePtr := 0;
   SetLength(ObjFreeList, 0);
+  FillChar(ObjSlots, SizeOf(ObjSlots), 0);
   SetLength(ObjTypes, BaseObjTypesLen);
   SetLength(Selectors, BaseSelectorsLen);
 

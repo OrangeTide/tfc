@@ -116,8 +116,18 @@ tinylang-shaped part of tfc (small opcode VM, cross-compile, image, TSEE).
   an instance (one level deep); `FREE` reclaims it via an object-store free
   list. Single-parent inheritance with prefix layout gives virtual dispatch.
   Aligned to [V2-SPEC.md](V2-SPEC.md); v2 adds static dispatch over the same
-  tables. Deferred: recursive deep COPY, double-free and use-after-free
-  protection, field type annotations (fields are dynamically typed in v1).
+  tables.
+  Use-after-free and double-free are now caught. Each object-store block carries
+  a generation counter (a per-base `ObjSlots` liveness table); a handle packs
+  the base in the low 16 bits of its index and the block's generation in the
+  high 16 bits. `FREE` bumps the generation and marks the block dead, so any
+  surviving handle, including one to a slot later reused by a new object, fails
+  validation instead of silently reading or corrupting unrelated state. Field
+  get/set, method dispatch, `COPY`, and `FREE` all validate first, and field
+  access is bounds-checked against the block size. The one residual hole is
+  generation wraparound after 65536 frees of the exact same base slot, which is
+  not guarded. Still deferred: recursive deep COPY, and field type annotations
+  (fields are dynamically typed in v1).
 - **Modules.** Essentially already provided by the existing vocabulary words
   (VOCABULARY / ALSO / ONLY / DEFINITIONS / ORDER). Like item #3, this is
   validation rather than new work unless we want module-scoped imports beyond

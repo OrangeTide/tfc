@@ -133,6 +133,23 @@ if [ -f "$DIR/refuse.tfi" ]; then
   rm -f "$DIR/refuse.tfi"
 fi
 
+# Negative test: using or re-freeing a freed object must be rejected as a
+# use-after-free (including a stale handle to a reused slot), and the
+# interpreter must recover.
+OBJ=$("$TFC" < "$DIR/objfree.fth")
+if [ "$(printf '%s\n' "$OBJ" | grep -c 'use after free')" -lt 3 ]; then
+  echo "CHECK FAILED: a use-after-free was not rejected" >&2
+  STATUS=1
+fi
+if ! echo "$OBJ" | grep -q '42'; then
+  echo "CHECK FAILED: a live object was not intact after a neighbor's free" >&2
+  STATUS=1
+fi
+if ! echo "$OBJ" | grep -q 'OBJFREE-SURVIVED'; then
+  echo "CHECK FAILED: interpreter did not recover after a use-after-free" >&2
+  STATUS=1
+fi
+
 if [ "$STATUS" -eq 0 ]; then
   echo "CHECK PASSED"
 fi
