@@ -68,9 +68,40 @@ type
      (INCLUDE, loading a block file) always uses the file, never this hook. *)
   TTfcInputHook = function(out Line: AnsiString): Boolean;
 
+  (* The kind of a value on the data stack, so a host can inspect the top before
+     choosing which Pop to call. tvkNone means the stack is empty. The members
+     mirror the engine's internal value types. *)
+  TTfcValueKind = (tvkNone, tvkInteger, tvkDouble, tvkReal, tvkString,
+                   tvkCodeAddr, tvkDataAddr, tvkObject);
+
 var
   TfcOnOutput: TTfcOutputHook = nil;
   TfcOnInput: TTfcInputHook = nil;
+
+(* Run one word by name, as if it had been typed at the interpreter, driving the
+   engine so words that redirect execution (EXECUTE, CATCH) behave normally.
+   Returns False if no such word exists, running nothing. A runtime error raises
+   (division by zero, stack underflow, an explicit THROW with no CATCH), so a
+   host wraps the call or uses RunProtected for contained errors. *)
+function ExecuteWord(const Name: String): Boolean;
+
+(* Data-stack exchange for a host. The Push calls add a value to the top; the
+   Pop calls remove and return it, raising on an empty stack. TfcPopInt takes an
+   integer or a double-cell integer (narrowing the latter); TfcPopReal takes any
+   numeric cell and converts; TfcPopString returns the display form of whatever
+   is on top. *)
+procedure TfcPushInt(n: Integer);
+procedure TfcPushReal(x: Real);
+procedure TfcPushString(const s: String);
+function TfcPopInt: Integer;
+function TfcPopReal: Real;
+function TfcPopString: String;
+
+(* Depth of the data stack, the kind of its top value (tvkNone when empty), and
+   a way to discard everything on it (freeing any strings). *)
+function TfcStackDepth: Integer;
+function TfcTopKind: TTfcValueKind;
+procedure TfcClearStack;
 
 implementation
 
@@ -5716,6 +5747,120 @@ begin
   pCurrentDef := nil;
   CompilingMethod := False;
   CurObjType := -1;
+end;
+
+(* --- Host embedding API: run a word and exchange stack values --- *)
+
+function ExecuteWord(const Name: String): Boolean;
+var
+  w: PWord;
+  SavedOuterIP: PPWord;
+  SingleCode: array[0..1] of PWord;
+begin
+  w := FindWord(Name);
+  if w = nil then Exit(False);
+  (* Same mechanism the interpreter uses for a top-level word: run it through
+     the engine with its own one-slot thread, saving and restoring the caller's
+     IP so a reentrant call does not corrupt an engine loop running above. *)
+  SavedOuterIP := IP;
+  SingleCode[0] := w;
+  SingleCode[1] := nil;
+  IP := @SingleCode[0];
+  try
+    ExecuteEngine;
+  finally
+    IP := SavedOuterIP;
+  end;
+  Result := True;
+end;
+
+procedure TfcPushInt(n: Integer);
+begin
+  PushD(MakeInt(n));
+end;
+
+procedure TfcPushReal(x: Real);
+begin
+  PushD(MakeReal(x));
+end;
+
+procedure TfcPushString(const s: String);
+begin
+  PushD(MakeString(s));
+end;
+
+function TfcPopInt: Integer;
+var
+  v: TForthValue;
+begin
+  v := PopD;
+  try
+    case v.VType of
+      ftInteger: Result := v.IntVal;
+      ftDouble:  Result := Integer(v.DIntVal);
+    else
+      raise Exception.Create('TfcPopInt: top of stack is not an integer');
+    end;
+  finally
+    FreeValue(v);
+  end;
+end;
+
+function TfcPopReal: Real;
+var
+  v: TForthValue;
+begin
+  v := PopD;
+  try
+    case v.VType of
+      ftReal:    Result := v.RealVal;
+      ftInteger: Result := v.IntVal;
+      ftDouble:  Result := v.DIntVal;
+    else
+      raise Exception.Create('TfcPopReal: top of stack is not numeric');
+    end;
+  finally
+    FreeValue(v);
+  end;
+end;
+
+function TfcPopString: String;
+var
+  v: TForthValue;
+begin
+  v := PopD;
+  Result := ValueToString(v);
+  FreeValue(v);
+end;
+
+function TfcStackDepth: Integer;
+begin
+  Result := DSP;
+end;
+
+function TfcTopKind: TTfcValueKind;
+begin
+  if DSP <= 0 then Exit(tvkNone);
+  case DStack[DSP].VType of
+    ftInteger:  Result := tvkInteger;
+    ftDouble:   Result := tvkDouble;
+    ftReal:     Result := tvkReal;
+    ftString:   Result := tvkString;
+    ftCodeAddr: Result := tvkCodeAddr;
+    ftDataAddr: Result := tvkDataAddr;
+    ftObject:   Result := tvkObject;
+  else
+    Result := tvkNone;
+  end;
+end;
+
+procedure TfcClearStack;
+begin
+  while DSP > 0 do
+  begin
+    FreeValue(DStack[DSP]);
+    Dec(DSP);
+  end;
 end;
 
 (* Evaluate one line, reporting and recovering from any error. *)

@@ -378,8 +378,18 @@ by the suite, a reset demo (user defs gone, base engine intact, redefine works),
 and a 5000-cycle define/reset stress run with no leak-driven failure or
 corruption.
 
+**Increment 5 done (richer stack and execution API).** A host can now run a word
+by name and exchange values with the engine directly, without going through a
+line of source. `ExecuteWord ( name -- found )` finds a word and runs it through
+the engine (so EXECUTE and CATCH behave as at the top level), returning False for
+an unknown name and raising on a runtime error. `TfcPushInt`, `TfcPushReal`, and
+`TfcPushString` push a value; `TfcPopInt`, `TfcPopReal`, and `TfcPopString` pop
+one (the real and string pops convert, the int pop narrows a double cell).
+`TfcStackDepth`, `TfcTopKind` (a `TTfcValueKind`), and `TfcClearStack` let a host
+inspect and drain the stack. Verified by the suite and a demo (call a built-in
+and a user word by name, round-trip integers, reals, and a string).
+
 Remaining work:
-- Richer API as needs appear: `ExecuteWord`, pushing and popping values from the
-  stacks, and `SaveImage` / `LoadImage` once goal 2 lands.
+- `SaveImage` / `LoadImage` once goal 2 lands.
 - `LoadUserLib` and `ProcessLine` (goal 1) are the seed of a future `LoadSource`
   and `Eval`.

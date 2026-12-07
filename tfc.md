@@ -123,6 +123,22 @@ function Feed(out Line: AnsiString): Boolean; { return next line, False to stop 
   RunScriptStream(Input, True);  { REPL loop, but lines come from Feed }
 ```
 
+A host can also run a word by name and exchange values with the stack directly,
+without a line of source. `ExecuteWord` runs a word (returning `False` for an
+unknown name); `TfcPushInt`, `TfcPushReal`, and `TfcPushString` push values, and
+`TfcPopInt`, `TfcPopReal`, and `TfcPopString` pop them. `TfcStackDepth`,
+`TfcTopKind`, and `TfcClearStack` inspect and drain the stack.
+
+```pascal
+begin
+  InitEngine;
+  RunProtected(': SQUARE DUP * ;');
+  TfcPushInt(9);
+  ExecuteWord('SQUARE');
+  WriteLn(TfcPopInt);           { 81 }
+end.
+```
+
 ## Values and types
 
 Every stack item is a tagged value. The types are:
