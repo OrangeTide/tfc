@@ -54,6 +54,23 @@ A line is split into whitespace-separated tokens, with double-quoted strings
 kept whole. Comments: `\` runs to end of line, and `( ... )` is an inline
 comment.
 
+### Bundling a custom tfc
+
+To ship a tfc that boots with your own library of words, bake a Forth source
+file into the binary at build time:
+
+```
+make tfc LIB=yourlib.fth   # custom tfc with yourlib.fth baked in
+make tfc                   # vanilla tfc
+```
+
+The library is compiled at startup right after the built-in prelude, so its
+words are defined before any file, `-e` snippet, or REPL input runs. The source
+stays part of the binary, with no runtime file dependency. To return to a
+vanilla build, run `make clean` (which removes the generated include), then
+`make tfc`. A library line longer than 255 characters is truncated, so keep
+source lines within that; it is the same limit the prelude uses.
+
 ## Values and types
 
 Every stack item is a tagged value. The types are:

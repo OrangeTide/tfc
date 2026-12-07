@@ -33,7 +33,27 @@ ifneq ($(filter Linux FreeBSD NetBSD OpenBSD DragonFly GNU%,$(UNAME_S)),)
     UNINSTALL_DESKTOP = uninstall-desktop
 endif
 
-tfc: tfc.pas
+# Optional baked-in Forth library. `make tfc LIB=yourlib.fth` amalgamates the
+# file into the binary, compiled at startup after the prelude, so a rebundled
+# tfc boots with those words. Plain `make tfc` builds a vanilla interpreter.
+# userlib.inc is generated and gitignored: when no LIB is given the build writes
+# an empty stub, so a fresh checkout needs no library and nothing generated is
+# committed. Return to vanilla with `make clean` (which removes userlib.inc).
+# A library line over 255 characters is truncated (ProcessLine takes a
+# ShortString, as the prelude does); keep source lines within that.
+LIB ?=
+
+ifeq ($(strip $(LIB)),)
+userlib.inc:
+	@printf '%s\n' '{ No user library baked in; make LIB=yourlib.fth to add one }' ';' > $@
+else
+.PHONY: userlib.inc
+userlib.inc:
+	@sed -e 's/\r$$//' -e "s/'/''/g" -e "s/.*/ProcessLine('&');/" '$(LIB)' > $@
+	@echo "Baked $(LIB) into tfc."
+endif
+
+tfc: tfc.pas userlib.inc
 	$(FPC) $(FPCFLAGS) tfc.pas
 
 check: tfc
@@ -93,6 +113,6 @@ regen-icons:
 	$(MAKE) icons
 
 clean:
-	rm -f tfc tfc.o
+	rm -f tfc tfc.o userlib.inc
 
 .PHONY: check clean install install-desktop uninstall uninstall-desktop icons regen-icons

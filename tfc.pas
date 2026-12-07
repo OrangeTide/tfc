@@ -5511,6 +5511,24 @@ begin
   end;
 end;
 
+(* A user library baked into the binary at build time. `make LIB=yourlib.fth`
+   amalgamates a Forth source file into userlib.inc as a sequence of ProcessLine
+   calls, compiled here right after the prelude, so a rebundled tfc boots with
+   those words already defined. With no library baked in, userlib.inc is an empty
+   stub and this is a no-op. *)
+procedure LoadUserLib;
+begin
+  try
+    {$I userlib.inc}
+  except
+    on E: Exception do
+    begin
+      WriteLn(StdErr, 'tfc: baked library failed: ', E.Message);
+      Halt(1);
+    end;
+  end;
+end;
+
 (* --- Command-line handling and entry point --- *)
 
 const
@@ -5688,6 +5706,7 @@ begin
   InitHeap;
   InitTargetDict;
   LoadPrelude;
+  LoadUserLib;
 
   (* Parse the command line. *)
   SetLength(Actions, 0);

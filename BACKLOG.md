@@ -289,3 +289,63 @@ are the Adopt and Longer term items above.
 
 Research `~/Vibe/tinylang` for advanced concepts that suit our stack-machine
 and metacompiler design. Superseded by the findings above.
+
+## Distribution and embedding
+
+Three related goals around shipping and reusing tfc. The first is done; the
+other two are roadmap. All three sit on one idea: an engine with a small
+"load source / evaluate / save-image / load-image" surface, with the CLI, a
+baked library, and any embedder as consumers on top.
+
+### 1. Ship a custom tfc with a library of words
+
+**Done.** A Forth source file can be baked into the binary at build time with
+`make tfc LIB=yourlib.fth`. The makefile amalgamates the file into a generated
+`userlib.inc` (one `ProcessLine` call per line, single quotes doubled for
+Pascal), which `LoadUserLib` in `tfc.pas` compiles at startup right after the
+prelude. `userlib.inc` is gitignored; with no `LIB` the build writes an empty
+stub, so a fresh checkout builds a vanilla tfc with nothing generated committed.
+This reuses the existing prelude amalgamation idea rather than adding a Forth
+word. A `SAVE`/`LOAD` word pair was considered and rejected: `LOAD` is the
+classic Forth block word, and the source a user would bake is already just a
+`.fth` file. Line length is capped at 255 characters (the `ProcessLine`
+ShortString limit, same as the prelude).
+
+### 2. True binary image (SAVE-IMAGE / LOAD-IMAGE)
+
+Persist full live state (the host dictionary, byte heap, and object store) to a
+binary file and restore it, the way Pygmy Forth `SAVE` or a Smalltalk image
+work. Reload reconstructs on top of the freshly booted base, so only the user
+delta is serialized.
+
+- Already portable: `ftDataAddr` and `ftObject` are integer offsets, not
+  pointers, so the heap and object store dump and restore verbatim.
+- Hard part A: a word's `Code` and its compiled body hold raw Pascal pointers
+  (`ftCodeAddr`), stable only within one binary. Re-resolve primitives by name
+  at load and relocate inter-word pointers. Version-lock with a build
+  fingerprint and reject a mismatched image.
+- Hard part B: the threaded code is not self-describing. A per-primitive
+  operand-shape table is needed for the inline-operand ops (`OpLit`, `OpBranch`,
+  `Op0Branch`, `OpEnterLocals`, `OpPushLocal`, `OpStoreToValue`, `OpRunImm`,
+  `OpCompWord`, and the CREATE/DOES `DoesCode`), or a walker desyncs and
+  corrupts.
+- The existing `SAVE-TARGET` file image (flat opcodes, no pointers) is the easy
+  cousin and a model for the file layout. The load path reuses goal 1's startup
+  hook.
+
+### 3. Embeddable engine unit and API
+
+Make the Forth engine usable inside a larger Pascal program (a text editor,
+game, or web server), not only as a standalone CLI.
+
+- Current coupling: tfc is a `program`, not a `unit`, with about 170
+  Write/WriteLn sites, a handful of `ReadLn`, and a few `Halt`. The many
+  `raise Exception` calls are an asset: an embedder can catch engine errors.
+- Work: (a) extract the engine into a `unit` exposing an API such as
+  `InitEngine` / `LoadSource` / `Eval` / `ExecuteWord` / `ShutdownEngine` (plus
+  `SaveImage` / `LoadImage` from goal 2); (b) route output and input through an
+  indirection (a callback or an assignable `Text`) instead of direct
+  WriteLn/ReadLn, so the host owns I/O; (c) keep `Halt` out of the engine path
+  and only in the CLI shell. The CLI becomes a thin consumer of the unit.
+- `LoadUserLib` and `ProcessLine` (goal 1) are the seed of `LoadSource` and
+  `Eval`.

@@ -1,5 +1,6 @@
 /tfc
 /tfc.o
+/userlib.inc
 tests/*.tmp
 tests/*.blk
 tests/*.tgt
