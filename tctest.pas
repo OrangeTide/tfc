@@ -83,6 +83,27 @@ begin
   Bad('clash-swap-add', 'DUP < +');      (* < leaves Bool, + wants Int Int *)
   Bad('unknown-word',   'FOO');
 
+  (* --- step 2: colon definitions, inference, annotations, recursion --- *)
+
+  (* inference: SQ infers ( R Int -- R Int ) from DUP * , used at top level *)
+  Ok('def-infer',   ': SQ DUP * ;  5 SQ',       '( R -- R Int )');
+  Ok('def-poly',    ': DUP2 DUP ;  DUP2',       '( R a -- R a a )');
+  Ok('def-chain',   ': SQ DUP * ; : QUAD SQ SQ ;  3 QUAD', '( R -- R Int )');
+  Ok('def-only',    ': NOOP ;',                  '( R -- R )');
+
+  (* annotation checked against the body, then usable *)
+  Ok('annot-ok',    ': ADD1 ( Int -- Int ) 1 + ;  7 ADD1', '( R -- R Int )');
+  Ok('annot-poly',  ': MYSWAP ( a b -- b a ) SWAP ;  MYSWAP', '( R a b -- R b a )');
+  Bad('annot-bad',  ': BAD ( Int -- Bool ) 1 + ;');   (* body yields Int, not Bool *)
+
+  (* recursion: requires an annotation; the annotated form checks (control flow
+     is step 3, so this recurses unconditionally, which the checker types fine) *)
+  Ok('rec-annot',   ': CD ( Int -- Int ) 1 - CD ; CD', '( R Int -- R Int )');
+  Bad('rec-noannot',': LOOP1 DUP LOOP1 ;');   (* self-call without annotation *)
+
+  (* a later definition shadows; unknown still caught inside a body *)
+  Bad('body-unknown',': BADBODY NOPE ;');
+
   WriteLn;
   if Failures = 0 then
   begin

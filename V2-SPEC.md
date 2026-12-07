@@ -620,3 +620,12 @@ Progress:
   `make check`), with positive cases (shuffles, compositions, literals,
   monomorphic arithmetic) and negative cases (type clashes, unknown words). No
   engine code changed; v1 still runs.
+- **Step 2 done.** The checker now parses `:` definitions, infers each body's
+  effect by composition, and adds it to a user signature table (later uses
+  instantiate it fresh, so definitions are let-polymorphic). An optional
+  `( ... -- ... )` annotation is parsed as a row-polymorphic effect and unified
+  against the inferred body; a mismatch is a located error. A word that calls
+  itself requires an annotation (and then recurses polymorphically through it);
+  an unannotated self-call is rejected. Covered by new `tctest` cases. Known
+  gap, deferred: a declared annotation more general than the body is accepted
+  rather than rejected (no generality check yet).

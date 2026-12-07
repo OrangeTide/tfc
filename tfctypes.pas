@@ -394,6 +394,43 @@ begin
   Result := InstEffect(tmpl);
 end;
 
+(* --- deep resolution: materialize an effect under the current substitution --- *)
+
+(* Produce a fresh effect with every binding applied and every bound row
+   expanded, leaving unbound variables as themselves. Used to freeze an inferred
+   definition effect into a reusable signature template, so later Instantiate
+   calls rename its remaining (polymorphic) variables. *)
+function ApplyTerm(t: PTerm): PTerm; forward;
+
+function ApplyStack(const s: TStackType): TStackType;
+var ns: TStackType; i: Integer;
+begin
+  ns := NormStack(s);
+  Result.Row := ns.Row;
+  SetLength(Result.Elems, Length(ns.Elems));
+  for i := 0 to High(ns.Elems) do Result.Elems[i] := ApplyTerm(ns.Elems[i]);
+end;
+
+function ApplyEffect(e: PEffect): PEffect;
+var inp, outp: TStackType;
+begin
+  inp := ApplyStack(e^.Inp);
+  outp := ApplyStack(e^.Outp);
+  Result := NewEffect(inp, outp);
+end;
+
+function ApplyTerm(t: PTerm): PTerm;
+begin
+  t := Resolve(t);
+  case t^.Kind of
+    tkBase: Result := MkBase(t^.Base);
+    tkElemVar: Result := t;                  (* unbound var: keep it *)
+    tkQuot: Result := MkQuot(ApplyEffect(t^.QEff));
+  else
+    Result := t;
+  end;
+end;
+
 (* --- the core signature table --- *)
 
 type
@@ -486,10 +523,25 @@ begin
   TemplatesBuilt := True;
 end;
 
+(* User-defined word signatures, populated by colon definitions during a run and
+   cleared by ResetTypes along with everything else. *)
+var
+  UserSigs: array of TSig;
+
+procedure AddUserSig(const name: ShortString; eff: PEffect);
+begin
+  SetLength(UserSigs, Length(UserSigs) + 1);
+  UserSigs[High(UserSigs)].Name := UpperCase(name);
+  UserSigs[High(UserSigs)].Eff := eff;
+end;
+
 function LookupSig(const name: ShortString): PEffect;
 var i: Integer; up: ShortString;
 begin
   up := UpperCase(name);
+  (* a later user definition shadows an earlier one and the core table *)
+  for i := High(UserSigs) downto 0 do
+    if UserSigs[i].Name = up then Exit(UserSigs[i].Eff);
   for i := 0 to High(Sigs) do
     if Sigs[i].Name = up then Exit(Sigs[i].Eff);
   Result := nil;
@@ -610,43 +662,209 @@ begin
   if (cur <> '') and (n <= High(toks)) then begin toks[n] := cur; Inc(n); end;
 end;
 
+function IdentityEffect: PEffect;
+var R: Integer;
+begin
+  R := FreshRow;
+  Result := NewEffect(Stk(R, []), Stk(R, []));
+end;
+
+function BaseByName(const name: ShortString; out t: PTerm): Boolean;
+var up: ShortString;
+begin
+  up := UpperCase(name);
+  if up = 'INT' then t := MkBase(btInt)
+  else if up = 'REAL' then t := MkBase(btReal)
+  else if up = 'BOOL' then t := MkBase(btBool)
+  else if up = 'STRING' then t := MkBase(btString)
+  else Exit(False);
+  Result := True;
+end;
+
+(* Fresh instance of a token's signature. defName/defSig give the word currently
+   being defined: a self-call uses defSig (recursion), and a self-call with no
+   declared defSig is the error the spec requires. *)
+function SigInstance(const tok, defName: ShortString; defSig: PEffect;
+  out inst: PEffect; out err: AnsiString): Boolean;
+var sig: PEffect;
+begin
+  err := '';
+  if IsIntLiteral(tok) then begin inst := IntLiteralSig; Exit(True); end;
+  if (defName <> '') and (UpperCase(tok) = UpperCase(defName)) then
+  begin
+    if defSig = nil then
+    begin
+      err := 'recursive definition ' + defName + ' requires a stack-effect annotation';
+      Exit(False);
+    end;
+    inst := Instantiate(defSig);
+    Exit(True);
+  end;
+  sig := LookupSig(tok);
+  if sig = nil then begin err := 'unknown word: ' + tok; Exit(False); end;
+  inst := Instantiate(sig);
+  Result := True;
+end;
+
+(* Compose one word into the running effect. *)
+function StepWord(const tok, defName: ShortString; defSig, run: PEffect;
+  out err: AnsiString): Boolean;
+var inst: PEffect;
+begin
+  if not SigInstance(tok, defName, defSig, inst, err) then Exit(False);
+  if not UnifyStack(run^.Outp, inst^.Inp) then
+  begin
+    err := UnifyErr;
+    Exit(False);
+  end;
+  run^.Outp := inst^.Outp;
+  Result := True;
+end;
+
+(* Parse an annotation ( types -- types ) starting at toks[i] = '('. A bare type
+   name Int/Real/Bool/String is a base type; any other name is an element
+   variable (same name, same variable within the annotation). A fresh row
+   variable is shared by both sides, so an annotation is row-polymorphic. *)
+function ParseAnnotation(const toks: array of ShortString; n: Integer;
+  var i: Integer; out eff: PEffect; out err: AnsiString): Boolean;
+var
+  R: Integer;
+  names: array of ShortString;
+  vars: array of PTerm;
+  inElems, outElems: array of PTerm;
+  side: Integer;         (* 0 = inputs, 1 = outputs *)
+  t: PTerm;
+
+  function VarFor(const nm: ShortString): PTerm;
+  var j: Integer;
+  begin
+    for j := 0 to High(names) do
+      if names[j] = nm then Exit(vars[j]);
+    SetLength(names, Length(names) + 1);
+    SetLength(vars, Length(vars) + 1);
+    names[High(names)] := nm;
+    vars[High(vars)] := FreshElem;
+    Result := vars[High(vars)];
+  end;
+
+begin
+  err := '';
+  R := FreshRow;
+  Inc(i);                 (* past '(' *)
+  side := 0;
+  SetLength(inElems, 0); SetLength(outElems, 0);
+  while (i < n) and (toks[i] <> ')') do
+  begin
+    if toks[i] = '--' then
+    begin
+      if side = 1 then begin err := 'annotation has two --'; Exit(False); end;
+      side := 1;
+    end
+    else
+    begin
+      if not BaseByName(toks[i], t) then t := VarFor(toks[i]);
+      if side = 0 then
+      begin
+        SetLength(inElems, Length(inElems) + 1);
+        inElems[High(inElems)] := t;
+      end
+      else
+      begin
+        SetLength(outElems, Length(outElems) + 1);
+        outElems[High(outElems)] := t;
+      end;
+    end;
+    Inc(i);
+  end;
+  if (i >= n) or (toks[i] <> ')') then begin err := 'annotation missing )'; Exit(False); end;
+  if side = 0 then begin err := 'annotation missing --'; Exit(False); end;
+  Inc(i);                 (* past ')' *)
+  eff := NewEffect(Stk(R, inElems), Stk(R, outElems));
+  Result := True;
+end;
+
+(* Parse ':' NAME [annotation] body ';', adding NAME's signature. *)
+function ParseDefinition(const toks: array of ShortString; n: Integer;
+  var i: Integer; out err: AnsiString): Boolean;
+var
+  name: ShortString;
+  annSig, body, annInst: PEffect;
+begin
+  err := '';
+  Inc(i);                 (* past ':' *)
+  if i >= n then begin err := ': missing name'; Exit(False); end;
+  name := toks[i]; Inc(i);
+  annSig := nil;
+  if (i < n) and (toks[i] = '(') then
+    if not ParseAnnotation(toks, n, i, annSig, err) then Exit(False);
+  if annSig <> nil then
+    AddUserSig(name, annSig);    (* provisional, so the body may recurse *)
+
+  body := IdentityEffect;
+  while (i < n) and (toks[i] <> ';') do
+  begin
+    if toks[i] = ':' then begin err := 'nested : in definition ' + name; Exit(False); end;
+    if not StepWord(toks[i], name, annSig, body, err) then
+    begin
+      err := 'in definition ' + name + ': ' + err;
+      Exit(False);
+    end;
+    Inc(i);
+  end;
+  if (i >= n) or (toks[i] <> ';') then begin err := 'definition ' + name + ' missing ;'; Exit(False); end;
+  Inc(i);                 (* past ';' *)
+
+  if annSig <> nil then
+  begin
+    annInst := Instantiate(annSig);
+    if not (UnifyStack(body^.Inp, annInst^.Inp) and UnifyStack(body^.Outp, annInst^.Outp)) then
+    begin
+      err := 'definition ' + name + ' body does not match its annotation: ' + UnifyErr;
+      Exit(False);
+    end;
+    (* keep the declared annotation as the public signature (already added) *)
+  end
+  else
+    AddUserSig(name, ApplyEffect(body));   (* store the inferred effect *)
+  Result := True;
+end;
+
 function CheckProgram(const Src: AnsiString; out EffStr: AnsiString;
   out ErrMsg: AnsiString): Boolean;
 var
-  toks: array[0..1023] of ShortString;
-  n, i, R: Integer;
+  toks: array[0..4095] of ShortString;
+  n, i: Integer;
   run: PEffect;
-  sig, inst: PEffect;
 begin
   ResetTypes;
   BuildTemplates;
+  SetLength(UserSigs, 0);
   EffStr := ''; ErrMsg := ''; UnifyErr := '';
   SplitTokens(Src, toks, n);
 
-  (* running effect starts as identity ( R -- R ) *)
-  R := FreshRow;
-  run := NewEffect(Stk(R, []), Stk(R, []));
-
-  for i := 0 to n - 1 do
+  run := IdentityEffect;
+  i := 0;
+  while i < n do
   begin
-    if IsIntLiteral(toks[i]) then
-      inst := IntLiteralSig
+    if toks[i] = ':' then
+    begin
+      if not ParseDefinition(toks, n, i, ErrMsg) then Exit(False);
+    end
+    else if toks[i] = '(' then
+    begin
+      (* a top-level annotation/comment: skip to the matching ) *)
+      while (i < n) and (toks[i] <> ')') do Inc(i);
+      if i < n then Inc(i);
+    end
     else
     begin
-      sig := LookupSig(toks[i]);
-      if sig = nil then
+      if not StepWord(toks[i], '', nil, run, ErrMsg) then
       begin
-        ErrMsg := 'unknown word at token ' + IntToStr(i + 1) + ': ' + toks[i];
+        ErrMsg := 'at token ' + IntToStr(i + 1) + ' (' + toks[i] + '): ' + ErrMsg;
         Exit(False);
       end;
-      inst := Instantiate(sig);
+      Inc(i);
     end;
-    if not UnifyStack(run^.Outp, inst^.Inp) then
-    begin
-      ErrMsg := 'type error at token ' + IntToStr(i + 1) + ' (' + toks[i] + '): ' + UnifyErr;
-      Exit(False);
-    end;
-    run^.Outp := inst^.Outp;
   end;
 
   EffStr := EffectStr(run);
