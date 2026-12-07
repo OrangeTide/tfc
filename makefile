@@ -77,10 +77,12 @@ tfc1: tfc1.pas tfcengine1.pas userlib.inc version.inc
 tctest: tctest.pas tfctypes.pas
 	$(FPC) $(FPCFLAGS) tctest.pas
 
-# The v1 torture suite runs against the frozen tfc1; the v2 checker runs its own
-# standalone driver. run.sh honors a TFC environment variable for the binary.
+# The v1 torture suite runs against the frozen tfc1; the v2 engine smoke test
+# runs against the live tfc; the v2 type checker runs its own standalone driver.
+# run.sh and run2.sh honor a TFC environment variable for the binary.
 check: tfc tfc1 tctest
 	@TFC=./tfc1 sh tests/run.sh
+	@TFC=./tfc sh tests/run2.sh
 	@./tctest
 
 install: tfc $(INSTALL_DESKTOP)
