@@ -1,0 +1,97 @@
+program tctest;
+
+(* Test driver for the tfc v2 type unifier (tfctypes), step 1. It feeds token
+   streams to CheckProgram and checks the composed effect or the located error,
+   the way tests/run.sh checks the v1 engine. Prints a PASS/FAIL line per case
+   and a final summary; exits non-zero if any case fails. *)
+
+{$MODE OBJFPC}
+{$H+}
+
+uses SysUtils, tfctypes;
+
+var
+  Failures: Integer = 0;
+
+(* Expect a program to type-check and produce exactly the given effect. *)
+procedure Ok(const label_, src, want: AnsiString);
+var eff, err: AnsiString;
+begin
+  if not CheckProgram(src, eff, err) then
+  begin
+    WriteLn(label_, ' FAIL (unexpected error: ', err, ')');
+    Inc(Failures);
+  end
+  else if eff <> want then
+  begin
+    WriteLn(label_, ' FAIL (got ', eff, ' want ', want, ')');
+    Inc(Failures);
+  end
+  else
+    WriteLn(label_, ' PASS');
+end;
+
+(* Expect a program to be rejected. *)
+procedure Bad(const label_, src: AnsiString);
+var eff, err: AnsiString;
+begin
+  if CheckProgram(src, eff, err) then
+  begin
+    WriteLn(label_, ' FAIL (expected error, got ', eff, ')');
+    Inc(Failures);
+  end
+  else
+    WriteLn(label_, ' PASS (', err, ')');
+end;
+
+begin
+  (* identity *)
+  Ok('empty',     '',          '( R -- R )');
+
+  (* single shuffles *)
+  Ok('dup',       'DUP',       '( R a -- R a a )');
+  Ok('drop',      'DROP',      '( R a -- R )');
+  Ok('swap',      'SWAP',      '( R a b -- R b a )');
+  Ok('over',      'OVER',      '( R a b -- R a b a )');
+  Ok('rot',       'ROT',       '( R a b c -- R b c a )');
+  Ok('mrot',      '-ROT',      '( R a b c -- R c a b )');
+  Ok('nip',       'NIP',       '( R a b -- R b )');
+  Ok('tuck',      'TUCK',      '( R a b -- R b a b )');
+  Ok('2dup',      '2DUP',      '( R a b -- R a b a b )');
+  Ok('2drop',     '2DROP',     '( R a b -- R )');
+
+  (* compositions *)
+  Ok('dup-dup',   'DUP DUP',   '( R a -- R a a a )');
+  Ok('swap-swap', 'SWAP SWAP', '( R a b -- R a b )');
+  Ok('over-over', 'OVER OVER', '( R a b -- R a b a b )');
+  Ok('rot-rot-rot','ROT ROT ROT','( R a b c -- R a b c )');
+  Ok('drop-drop', 'DROP DROP', '( R a b -- R )');
+
+  (* literals and monomorphic arithmetic *)
+  Ok('lit',       '5',         '( R -- R Int )');
+  Ok('neglit',    '-7',        '( R -- R Int )');
+  Ok('add',       '+',         '( R Int Int -- R Int )');
+  Ok('two-add',   '2 3 +',     '( R -- R Int )');
+  Ok('dup-mul',   '2 DUP *',   '( R -- R Int )');
+  Ok('cmp',       '<',         '( R Int Int -- R Bool )');
+  Ok('lit-cmp',   '1 2 <',     '( R -- R Bool )');
+  Ok('add-needs-two','+ +',    '( R Int Int Int -- R Int )');
+
+  (* negative: type clashes and unknown words *)
+  Bad('clash-add-bool', '1 2 < +');      (* + needs Int, finds a Bool on top *)
+  Bad('clash-mid',      '1 2 < 3 +');    (* top two are Int, Bool: second clashes *)
+  Bad('clash-swap-add', 'DUP < +');      (* < leaves Bool, + wants Int Int *)
+  Bad('unknown-word',   'FOO');
+
+  WriteLn;
+  if Failures = 0 then
+  begin
+    WriteLn('TC-CHECK PASSED');
+    Halt(0);
+  end
+  else
+  begin
+    WriteLn('TC-CHECK FAILED (', Failures, ' failures)');
+    Halt(1);
+  end;
+end.

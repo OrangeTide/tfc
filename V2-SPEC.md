@@ -610,3 +610,13 @@ the step-1 unifier as a standalone `tfctypes` unit with its own tests, changing
 no engine code; later phases freeze `tfcengine1.pas`, evolve the live engine, and
 add the typed language in the spec's build order. The fork shape and milestone
 framing above are decided; the open-question items stay deferred.
+
+Progress:
+- **Step 1 done.** `tfctypes.pas` implements the stack-effect algebra and
+  unifier: element and row variables, substitution with occurs-checks, element
+  and stack/row unification, fresh instantiation of signature templates,
+  composition over a token stream against a fixed core signature table, and a
+  canonical effect printer. `tctest.pas` is the standalone driver (wired into
+  `make check`), with positive cases (shuffles, compositions, literals,
+  monomorphic arithmetic) and negative cases (type clashes, unknown words). No
+  engine code changed; v1 still runs.

@@ -66,8 +66,14 @@ version.inc: VERSION
 tfc: tfc.pas tfcengine.pas userlib.inc version.inc
 	$(FPC) $(FPCFLAGS) tfc.pas
 
-check: tfc
+# The tfc v2 static type checker lives in the tfctypes unit; tctest is its
+# standalone test driver. It has no dependency on the v1 engine.
+tctest: tctest.pas tfctypes.pas
+	$(FPC) $(FPCFLAGS) tctest.pas
+
+check: tfc tctest
 	@sh tests/run.sh
+	@./tctest
 
 install: tfc $(INSTALL_DESKTOP)
 	$(INSTALL) -d $(DESTDIR)$(BINDIR)
@@ -124,5 +130,6 @@ regen-icons:
 
 clean:
 	rm -f tfc tfc.o tfcengine.o tfcengine.ppu userlib.inc version.inc
+	rm -f tctest tctest.o tfctypes.o tfctypes.ppu
 
 .PHONY: check clean install install-desktop uninstall uninstall-desktop icons regen-icons

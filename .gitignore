@@ -2,6 +2,10 @@
 /tfc.o
 /tfcengine.o
 /tfcengine.ppu
+/tctest
+/tctest.o
+/tfctypes.o
+/tfctypes.ppu
 /userlib.inc
 /version.inc
 tests/*.tmp
