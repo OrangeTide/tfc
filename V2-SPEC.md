@@ -725,8 +725,7 @@ Progress:
   instead the strict gate rejects any unit that uses a word outside the typed
   core, so they are unreachable in v2 source. Deferred runtime-representation
   refinements: collapsing `ftDouble` and adding a runtime `ftBool` (booleans are
-  type-checked as a distinct type but erased to integer flags at runtime) and
-  typed return-stack transfer (`>R`/`R>`/`R@` are not in the typed core yet).
+  type-checked as a distinct type but erased to integer flags at runtime).
   Known limitations: the accepted-source
   context is re-checked in full on each unit (quadratic over a long session), and
   a runtime error after a unit type-checks can desync the checker's stack model
@@ -758,3 +757,19 @@ Progress:
   `( -- (Addr Int) )`. The data element type is `Int` (one cell); tracking the
   actual stored type through `,` is a deferred refinement. Covered by new
   `tctest` cases and exercised through the gate in `tests/torture2.fth`.
+- **Typed return stack (`>R`/`R>`/`R@`) added.** A compile-time return-stack
+  model carries the types stashed by `>R`, so `R>` and `R@` restore the exact
+  type (for example a `String` round-trips through `>R R>`). Following the
+  StrongForth and Factor discipline (researched before implementing), the return
+  stack is scratch tracked within a definition, quotation, or top-level phrase
+  and never appears in a word's signature: it must be empty at each such
+  boundary, both `IF` arms must leave it in the same state (depth and element
+  types), and loop bodies must leave it unchanged (it may be non-empty across a
+  control structure, as in `>R ... DO ... LOOP ... R>`). `R>`/`R@` on an empty
+  model are errors. One rule is stricter than StrongForth and specific to tfc's
+  runtime: `I` and `J` read a fixed return-stack slot, so a stashed item would
+  alias the loop index (verified: `3 0 DO 99 >R I . R> DROP LOOP` prints
+  `99 99 99`); the checker therefore rejects `I`/`J` while the model is
+  non-empty, turning that silent runtime bug into a type error. Covered by new
+  `tctest` cases (the design's full accept/reject pressure-test set) and
+  exercised through the gate in `tests/torture2.fth`.

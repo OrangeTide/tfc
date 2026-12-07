@@ -88,5 +88,15 @@ ANSWER 42 = T?
 99 2 SCORES !
 2 SCORES @ 99 = T?
 
+\ typed return stack: >R R> R@
+: NIPMID ( a b c -- a c ) >R DROP R> ;
+1 2 3 NIPMID 3 = T? 1 = T?
+: RDUP ( n -- n n ) >R R@ R> ;
+5 RDUP + 10 = T?
+: RID ( s -- s ) >R R> ;
+"hi" RID STRLEN 2 = T?
+: GACROSS ( n -- n ) >R 3 0 DO LOOP R> ;
+7 GACROSS 7 = T?
+
 CR
 "V2-SMOKE-DONE" . CR

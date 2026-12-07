@@ -684,6 +684,49 @@ begin
   Result := False;
 end;
 
+(* The compile-time return-stack model: a LIFO of the types stashed by >R, bottom
+   to top. It carries types so R> and R@ restore the exact type. It is scratch,
+   tracked within a definition, quotation, or top-level phrase, and must be empty
+   at every such boundary; it never appears in a word's signature. Control-flow
+   arms must agree on it and loop bodies must leave it unchanged (the StrongForth
+   and Factor discipline). *)
+type
+  TTermArr = array of PTerm;
+var
+  RetTypes: TTermArr;
+
+procedure RetReset;
+begin SetLength(RetTypes, 0); end;
+
+procedure RetPush(t: PTerm);
+begin SetLength(RetTypes, Length(RetTypes) + 1); RetTypes[High(RetTypes)] := t; end;
+
+function RetPop(out t: PTerm): Boolean;
+begin
+  if Length(RetTypes) = 0 then Exit(False);
+  t := RetTypes[High(RetTypes)];
+  SetLength(RetTypes, Length(RetTypes) - 1);
+  Result := True;
+end;
+
+function RetSave: TTermArr;
+begin Result := Copy(RetTypes, 0, Length(RetTypes)); end;
+
+procedure RetLoad(const s: TTermArr);
+begin RetTypes := Copy(s, 0, Length(s)); end;
+
+(* Two return-stack states agree if they are the same depth and their element
+   types unify pairwise. Used at IF/ELSE joins. *)
+function RetAgree(const a, b: TTermArr): Boolean;
+var i: Integer;
+begin
+  if Length(a) <> Length(b) then
+  begin UnifyErr := 'return-stack depth differs between branches'; Exit(False); end;
+  for i := 0 to High(a) do
+    if not UnifyTerm(a[i], b[i]) then Exit(False);
+  Result := True;
+end;
+
 procedure AddValueName(const name: ShortString; t: PTerm);
 begin
   SetLength(ValueNames, Length(ValueNames) + 1);
@@ -1211,7 +1254,8 @@ var
   thenE, elseE, condE, bodyE, qbody, pushE: PEffect;
   top: PTerm; rest: TStackType; qterm: PTerm; qeff: PEffect; Rp: Integer;
   top2: PTerm; rest2: TStackType; peff: PEffect; vt: PTerm;
-  cons, crea: PEffect;
+  cons, crea: PEffect; rt: PTerm;
+  rsSnap, rsThen, rsElse: TTermArr;
 begin
   stopTok := ''; err := '';
   while i < n do
@@ -1230,9 +1274,13 @@ begin
     begin
       Inc(i);
       if not ComposeEffect(run, EffPopBool, err) then Exit(False);
+      (* both arms start from the same return-stack state and must agree on it *)
+      rsSnap := RetSave;
       thenE := IdentityEffect;
       if not ComposeSeq(thenE, defName, defSig, toks, n, i, ['ELSE', 'THEN'], st, err) then Exit(False);
       if st = '' then begin err := 'IF without THEN'; Exit(False); end;
+      rsThen := RetSave;
+      RetLoad(rsSnap);
       if st = 'ELSE' then
       begin
         Inc(i);
@@ -1246,13 +1294,18 @@ begin
         Inc(i);                 (* past THEN *)
         elseE := IdentityEffect; (* single-armed: the else is empty, hence neutral *)
       end;
+      rsElse := RetSave;
       if not (UnifyStack(thenE^.Inp, elseE^.Inp) and UnifyStack(thenE^.Outp, elseE^.Outp)) then
       begin err := 'IF branches have different stack effects: ' + UnifyErr; Exit(False); end;
+      if not RetAgree(rsThen, rsElse) then
+      begin err := 'IF branches leave the return stack differently: ' + UnifyErr; Exit(False); end;
+      RetLoad(rsThen);
       if not ComposeEffect(run, thenE, err) then Exit(False);
     end
     else if utok = 'BEGIN' then
     begin
       Inc(i);
+      rsSnap := RetSave;        (* the whole loop must be return-stack-neutral *)
       condE := IdentityEffect;
       if not ComposeSeq(condE, defName, defSig, toks, n, i, ['UNTIL', 'WHILE'], st, err) then Exit(False);
       if st = 'UNTIL' then
@@ -1261,6 +1314,9 @@ begin
         (* body (to UNTIL) must leave one Bool: ( A -- A Bool ) *)
         if not UnifyEffect(condE, EffPushBool) then
         begin err := 'BEGIN/UNTIL body must leave one Bool: ' + UnifyErr; Exit(False); end;
+        if not RetAgree(RetSave, rsSnap) then
+        begin err := 'BEGIN/UNTIL body must be return-stack-neutral: ' + UnifyErr; Exit(False); end;
+        RetLoad(rsSnap);
         if not ComposeEffect(run, Neutral(condE^.Inp), err) then Exit(False);
       end
       else if st = 'WHILE' then
@@ -1276,6 +1332,9 @@ begin
         begin err := 'BEGIN/WHILE body must be stack-neutral: ' + UnifyErr; Exit(False); end;
         if not UnifyStack(condE^.Inp, bodyE^.Inp) then
         begin err := 'BEGIN/WHILE loop stack mismatch: ' + UnifyErr; Exit(False); end;
+        if not RetAgree(RetSave, rsSnap) then
+        begin err := 'BEGIN/WHILE loop must be return-stack-neutral: ' + UnifyErr; Exit(False); end;
+        RetLoad(rsSnap);
         if not ComposeEffect(run, Neutral(condE^.Inp), err) then Exit(False);
       end
       else
@@ -1285,20 +1344,30 @@ begin
     begin
       Inc(i);
       if not ComposeEffect(run, EffDoConsume, err) then Exit(False);
+      rsSnap := RetSave;
       bodyE := IdentityEffect;
       if not ComposeSeq(bodyE, defName, defSig, toks, n, i, ['LOOP'], st, err) then Exit(False);
       if st <> 'LOOP' then begin err := 'DO without LOOP'; Exit(False); end;
       Inc(i);
       if not UnifyStack(bodyE^.Inp, bodyE^.Outp) then
       begin err := 'DO/LOOP body must be stack-neutral: ' + UnifyErr; Exit(False); end;
+      if not RetAgree(RetSave, rsSnap) then
+      begin err := 'DO/LOOP body must be return-stack-neutral: ' + UnifyErr; Exit(False); end;
+      RetLoad(rsSnap);
       if not ComposeEffect(run, Neutral(bodyE^.Inp), err) then Exit(False);
     end
     else if utok = '[:' then
     begin
       Inc(i);
+      (* a quotation gets an isolated return stack and must balance it itself *)
+      rsSnap := RetSave;
+      RetReset;
       qbody := IdentityEffect;
       if not ComposeSeq(qbody, defName, defSig, toks, n, i, [';]'], st, err) then Exit(False);
       if st <> ';]' then begin err := '[: without ;]'; Exit(False); end;
+      if Length(RetTypes) > 0 then
+      begin err := 'quotation leaves items on the return stack'; Exit(False); end;
+      RetLoad(rsSnap);
       Inc(i);
       (* push the quotation's own effect as a value of quotation type *)
       qterm := MkQuot(ApplyEffect(qbody));
@@ -1360,6 +1429,35 @@ begin
       if defSig = nil then
       begin err := 'RECURSE requires a stack-effect annotation'; Exit(False); end;
       if not ComposeEffect(run, Instantiate(defSig), err) then Exit(False);
+      Inc(i);
+    end
+    else if utok = '>R' then
+    begin
+      (* move the data top to the return-stack model, tracking its type *)
+      EnsureTop(run^.Outp, top, rest);
+      run^.Outp := rest;
+      RetPush(top);
+      Inc(i);
+    end
+    else if utok = 'R>' then
+    begin
+      if not RetPop(rt) then begin err := 'R> with an empty return stack'; Exit(False); end;
+      run^.Outp := PushElem(run^.Outp, rt);
+      Inc(i);
+    end
+    else if utok = 'R@' then
+    begin
+      if Length(RetTypes) = 0 then begin err := 'R@ with an empty return stack'; Exit(False); end;
+      run^.Outp := PushElem(run^.Outp, RetTypes[High(RetTypes)]);
+      Inc(i);
+    end
+    else if (utok = 'I') or (utok = 'J') then
+    begin
+      (* I and J read a fixed return-stack slot at runtime, so a stashed item
+         would alias the loop index; forbid them while the model is non-empty *)
+      if Length(RetTypes) > 0 then
+      begin err := utok + ' cannot be used while items are on the return stack'; Exit(False); end;
+      run^.Outp := PushElem(run^.Outp, MkBase(btInt));
       Inc(i);
     end
     else if utok = 'VARIABLE' then
@@ -1537,6 +1635,7 @@ var
   name, st: ShortString;
   annSig, body, annInst, consume, created: PEffect;
   j: Integer; hasCreate: Boolean;
+  rsOuter: TTermArr;
 begin
   err := '';
   Inc(i);                 (* past ':' *)
@@ -1555,6 +1654,10 @@ begin
     if UpperCase(toks[j]) = 'CREATE' then begin hasCreate := True; Break; end;
     Inc(j);
   end;
+  (* a definition has its own return-stack scope, empty in and out *)
+  rsOuter := RetSave;
+  RetReset;
+
   if hasCreate then
   begin
     (* Pre-DOES> part: the defining action, consumed when the word is invoked.
@@ -1564,6 +1667,8 @@ begin
     if not ComposeSeq(consume, name, nil, toks, n, i, ['DOES>', ';'], st, err) then
     begin CreateIsNoName := False; err := 'in defining word ' + name + ': ' + err; Exit(False); end;
     CreateIsNoName := False;
+    if Length(RetTypes) > 0 then
+    begin err := 'defining word ' + name + ' leaves items on the return stack'; Exit(False); end;
     (* The created word starts by pushing its data address; a DOES> part, if
        present, then runs over that address. *)
     created := IdentityEffect;
@@ -1571,11 +1676,15 @@ begin
     if st = 'DOES>' then
     begin
       Inc(i);
+      RetReset;
       if not ComposeSeq(created, name, nil, toks, n, i, [';'], st, err) then
       begin err := 'in defining word ' + name + ' DOES>: ' + err; Exit(False); end;
+      if Length(RetTypes) > 0 then
+      begin err := 'DOES> part of ' + name + ' leaves items on the return stack'; Exit(False); end;
     end;
     if st <> ';' then begin err := 'defining word ' + name + ' missing ;'; Exit(False); end;
     Inc(i);                 (* past ';' *)
+    RetLoad(rsOuter);
     AddDefWord(name, ApplyEffect(consume), ApplyEffect(created));
     Exit(True);
   end;
@@ -1602,6 +1711,9 @@ begin
     Exit(False);
   end;
   if st <> ';' then begin err := 'definition ' + name + ' missing ;'; Exit(False); end;
+  if Length(RetTypes) > 0 then
+  begin err := 'definition ' + name + ' leaves items on the return stack (missing R>)'; Exit(False); end;
+  RetLoad(rsOuter);
   Inc(i);                 (* past ';' *)
 
   if annSig <> nil then
@@ -1749,6 +1861,7 @@ begin
   SetLength(ValueNames, 0);
   SetLength(DefWords, 0);
   CreateIsNoName := False;
+  RetReset;
   EffStr := ''; ErrMsg := ''; UnifyErr := '';
   SplitTokens(Src, toks, n);
 
@@ -1778,6 +1891,13 @@ begin
       if not ComposeSeq(run, '', nil, toks, n, i, [':', 'OBJECT', 'M:', 'SEALED'],
                         st, ErrMsg) then Exit(False);
     end;
+  end;
+
+  if Length(RetTypes) > 0 then
+  begin
+    ErrMsg := 'unbalanced return stack: ' + IntToStr(Length(RetTypes)) +
+              ' item(s) left by >R with no matching R>';
+    Exit(False);
   end;
 
   EffStr := EffectStr(run);

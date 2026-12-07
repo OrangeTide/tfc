@@ -299,6 +299,37 @@ begin
   Bad('does-arg-clash',': MYCONST CREATE , DOES> @ ;  "x" MYCONST BADC');
   Bad('comma-str',  'CREATE TBL "x" ,');           (* , needs an Int *)
 
+  (* --- typed return stack: >R R> R@ --- *)
+
+  (* stash the top, operate below it, restore it with its type intact *)
+  Ok('rs-nipmid',  ': NIPMID ( a b c -- a c ) >R DROP R> ;  1 2 3 NIPMID',
+                   '( R -- R Int Int )');
+  (* R@ peeks the saved type without consuming it: a DUP via the return stack *)
+  Ok('rs-rat',     ': RDUP ( n -- n n ) >R R@ R> ;  5 RDUP',
+                   '( R -- R Int Int )');
+  (* the moved type is tracked: a String round-trips as a String *)
+  Ok('rs-type',    ': RID ( s -- s ) >R R> ;  "hi" RID STRLEN',
+                   '( R -- R Int )');
+  (* nested stash is LIFO and type-correct *)
+  Ok('rs-nested',  '1 2 >R >R R> R>',           '( R -- R Int Int )');
+  (* the return stack may be non-empty across a control structure *)
+  Ok('rs-across-if',': F ( n f -- n ) >R IF THEN R> ;  5 3 2 < F',
+                   '( R -- R Int )');
+  (* and across a loop, as long as the body is neutral *)
+  Ok('rs-across-do',': G ( n -- n ) >R 3 0 DO LOOP R> ;  7 G',
+                   '( R -- R Int )');
+
+  (* negatives *)
+  Bad('rs-leak',    ': BADR 5 >R ;');               (* unbalanced at ; *)
+  Bad('rs-empty',   ': BADR R> ;');                 (* R> with empty return stack *)
+  Bad('rs-rat-empty',': BADR R@ ;');                (* R@ with empty return stack *)
+  Bad('rs-if-leak', ': BADR ( f -- ) IF 5 >R THEN ;'); (* then arm leaks a stash *)
+  Bad('rs-if-type', ': BADR ( f -- ) IF 1 >R ELSE "x" >R THEN R> DROP ;'); (* arms differ *)
+  Bad('rs-do-leak', ': BADR ( n -- ) 0 DO 5 >R LOOP ;');  (* body not RS-neutral *)
+  Bad('rs-i-stash', ': BADR ( n -- ) 0 DO 9 >R I DROP R> DROP LOOP ;'); (* I while stashed *)
+  Bad('rs-quot-leak','[: 5 >R ;]');                 (* quotation leaks a stash *)
+  Bad('rs-top-leak','5 >R');                        (* top-level unbalanced *)
+
   WriteLn;
   if Failures = 0 then
   begin
