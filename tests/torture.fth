@@ -525,6 +525,20 @@ CREATE TTBL 2 , 3 , 5 , 7 ,
 "pic-sign-pos" . 42 DUP ABS <# #S SWAP SIGN #> "42" ?=
 "pic-hold" . 12345 <# # # 46 HOLD #S #> "123.45" ?=
 
+\ --- object identity and deep copy ---
+OBJECT ONODE FIELD .V FIELD .LINK END-OBJECT
+ONODE NEW VALUE OA
+3 OA .V!
+"obj-identity" . OA OA = -1 ?=
+"obj-distinct" . OA COPY OA = 0 ?=
+ONODE NEW VALUE OB
+OA OB .LINK!
+"shallow-shares" . OB COPY .LINK OA = -1 ?=
+"deep-independent" . OB DEEP-COPY .LINK OA = 0 ?=
+ONODE NEW VALUE OC
+OC OC .LINK!
+"deep-cycle" . OC DEEP-COPY DUP .LINK = -1 ?=
+
 "TORTURE-COMPLETE" .
 .S
 BYE

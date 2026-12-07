@@ -1148,6 +1148,10 @@ begin
     eq := (v1.StrPtr^ = v2.StrPtr^)
   else if (v1.VType in NUMERIC_TYPES) and (v2.VType in NUMERIC_TYPES) then
     eq := (NumericCompare(v1, v2) = 0)
+  else if (v1.VType = ftObject) and (v2.VType = ftObject) then
+    (* Object identity: the same instance, including the generation, so a stale
+       handle and a live one to a reused slot are not equal. *)
+    eq := (v1.ObjType = v2.ObjType) and (v1.ObjIndex = v2.ObjIndex)
   else
     eq := False;
   FreeValue(v1); FreeValue(v2);
@@ -3488,6 +3492,64 @@ begin
   for i := 0 to slots - 1 do
     ObjStore[newBase + i] := CloneValue(ObjStore[base + i]);
   PushD(MakeObject(tid, EncodeObjIndex(newBase)));
+end;
+
+(* DEEP-COPY ( obj -- obj2 ) clone an instance and, recursively, every object it
+   holds in a field, so the result shares no mutable instance with the original.
+   A visited map keyed by source base makes shared substructure stay shared in
+   the copy and terminates cycles: a field that (directly or indirectly) points
+   back at an instance already being copied gets the same new handle. String
+   fields are duplicated; non-object fields are cloned as values. *)
+procedure OpDeepCopy;
+var
+  visOld: array of Integer;
+  visNew: array of TForthValue;
+  visN: Integer;
+
+  function DeepCopy(const src: TForthValue): TForthValue;
+  var
+    base, newBase, slots, tid, i, k: Integer;
+    cell: TForthValue;
+  begin
+    base := ValidateObj(src, 'DEEP-COPY');
+    for k := 0 to visN - 1 do
+      if visOld[k] = base then Exit(visNew[k]);
+    tid := src.ObjType;
+    slots := ObjTypes[tid].SlotCount;
+    newBase := AllocObjBlock(slots, tid);
+    Result := MakeObject(tid, EncodeObjIndex(newBase));
+    (* Record before recursing so a cycle resolves to this new handle. *)
+    if visN > High(visOld) then
+    begin
+      SetLength(visOld, (visN + 1) * 2);
+      SetLength(visNew, (visN + 1) * 2);
+    end;
+    visOld[visN] := base;
+    visNew[visN] := Result;
+    Inc(visN);
+    for i := 0 to slots - 1 do
+    begin
+      cell := ObjStore[base + i];
+      if cell.VType = ftObject then
+        ObjStore[newBase + i] := DeepCopy(cell)
+      else
+        ObjStore[newBase + i] := CloneValue(cell);
+    end;
+  end;
+
+var
+  v: TForthValue;
+begin
+  v := PopD;
+  if v.VType <> ftObject then
+  begin
+    FreeValue(v);
+    raise Exception.Create('DEEP-COPY requires an object');
+  end;
+  visN := 0;
+  SetLength(visOld, 8);
+  SetLength(visNew, 8);
+  PushD(DeepCopy(v));
 end;
 
 (* SEALED <TYPE> ( -- ) forbid further method attachment to a type. *)
@@ -6148,6 +6210,7 @@ begin
   AddWord('M:', @OpMethodDef);
   AddWord('SEALED', @OpSealed);
   AddWord('COPY', @OpCopy);
+  AddWord('DEEP-COPY', @OpDeepCopy);
 
   (* Free-List Heap Allocator *)
   AddWord('ALLOC', @OpAlloc);

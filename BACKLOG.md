@@ -126,8 +126,12 @@ tinylang-shaped part of tfc (small opcode VM, cross-compile, image, TSEE).
   get/set, method dispatch, `COPY`, and `FREE` all validate first, and field
   access is bounds-checked against the block size. The one residual hole is
   generation wraparound after 65536 frees of the exact same base slot, which is
-  not guarded. Still deferred: recursive deep COPY, and field type annotations
-  (fields are dynamically typed in v1).
+  not guarded.
+  Recursive deep copy is now provided as `DEEP-COPY`, separate from the shallow
+  `COPY`: it clones object-typed fields recursively with a visited map keyed by
+  source base, so shared substructure stays shared and cycles terminate. `=` now
+  compares two objects by identity (same instance and generation). Still
+  deferred: field type annotations (fields are dynamically typed in v1).
 - **Modules.** Essentially already provided by the existing vocabulary words
   (VOCABULARY / ALSO / ONLY / DEFINITIONS / ORDER). Like item #3, this is
   validation rather than new work unless we want module-scoped imports beyond

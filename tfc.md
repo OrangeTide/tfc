@@ -700,7 +700,11 @@ M: BOX .area DUP .W SWAP .H * ;
 A type is open by default, so methods may be attached at any time. `SEALED TYPE`
 closes it, after which `M:` on that type is rejected. `COPY ( obj -- obj2 )`
 clones an instance, one level deep (string fields are copied, a field holding
-another object is shared). `FREE ( obj -- )` reclaims an instance; the same
+another object is shared). `DEEP-COPY ( obj -- obj2 )` clones recursively, so the
+result shares no mutable instance with the original; shared substructure stays
+shared in the copy and cycles terminate. `=` on two objects is identity: true
+only for the same instance, so `OBJ OBJ =` is true but `OBJ COPY OBJ =` is false.
+`FREE ( obj -- )` reclaims an instance; the same
 `FREE` word also frees byte-heap allocations. Lifetime is manual, but using a
 freed object is caught, not silent: a handle to a freed instance (or re-freeing
 one, or a stale handle to a slot that a newer object has since reused) is
