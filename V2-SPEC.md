@@ -725,9 +725,9 @@ Progress:
   instead the strict gate rejects any unit that uses a word outside the typed
   core, so they are unreachable in v2 source. Deferred runtime-representation
   refinements: collapsing `ftDouble` and adding a runtime `ftBool` (booleans are
-  type-checked as a distinct type but erased to integer flags at runtime), typed
-  return-stack transfer (`>R`/`R>`/`R@` are not in the typed core yet), and the
-  `CREATE`/`DOES>` defining family. Known limitations: the accepted-source
+  type-checked as a distinct type but erased to integer flags at runtime) and
+  typed return-stack transfer (`>R`/`R>`/`R@` are not in the typed core yet).
+  Known limitations: the accepted-source
   context is re-checked in full on each unit (quadratic over a long session), and
   a runtime error after a unit type-checks can desync the checker's stack model
   from the engine's.
@@ -742,4 +742,19 @@ Progress:
   (of the same element type) is an `Int`. The spec's scaled, element-sized
   pointer arithmetic (folding `* sizeof a` into the code) stays deferred, because
   it needs code generation the v1-forked runtime does not do. Covered by new
+  `tctest` cases and exercised through the gate in `tests/torture2.fth`.
+- **CREATE/DOES> and data-space commas added.** `CREATE <name>` registers a word
+  of type `( -- (Addr Int) )`; `,` `C,` `ALLOT` are `( Int -- )`. A colon body
+  that uses `CREATE` is a defining word: the composer splits it at `DOES>`, types
+  the pre-`DOES>` part as the defining word's consumption (there `CREATE` reads
+  no name and touches no stack, since the name is supplied when the defining word
+  is invoked), and synthesizes the created word's effect by pushing an
+  `(Addr Int)` and composing the `DOES>` part over it. Invoking a defining word
+  consumes its inputs, reads the new name, and registers that name with the
+  synthesized effect. This types the manual's examples: `: MYCONST CREATE , DOES>
+  @ ;  42 MYCONST ANSWER` gives `ANSWER ( -- Int )`, and `: ARR CREATE CELLS
+  ALLOT DOES> SWAP CELLS + ;  5 ARR SCORES` gives `SCORES ( Int -- (Addr Int) )`.
+  A defining word with no `DOES>` gives the created word `CREATE`'s own
+  `( -- (Addr Int) )`. The data element type is `Int` (one cell); tracking the
+  actual stored type through `,` is a deferred refinement. Covered by new
   `tctest` cases and exercised through the gate in `tests/torture2.fth`.

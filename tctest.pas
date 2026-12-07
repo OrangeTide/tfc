@@ -269,6 +269,36 @@ begin
   Bad('mem-to-notvalue','VARIABLE V  5 TO V');   (* V is not a VALUE *)
   Bad('mem-const-noname','42 CONSTANT');         (* missing name *)
 
+  (* --- CREATE / DOES> and data-space commas --- *)
+
+  (* a plain CREATE makes a word that pushes its data address *)
+  Ok('cr-plain',   'CREATE TBL  TBL',        '( R -- R (Addr Int) )');
+  Ok('cr-comma',   'CREATE TBL 2 , 3 ,  TBL @', '( R -- R Int )');
+  Ok('cr-index',   'CREATE TBL 2 , 3 ,  TBL 1 CELLS + @', '( R -- R Int )');
+  Ok('cr-allot',   'CREATE BUF 100 ALLOT  BUF', '( R -- R (Addr Int) )');
+  (* a defining word with DOES>: MYCONST builds a word that fetches its cell *)
+  Ok('does-const', ': MYCONST CREATE , DOES> @ ;  42 MYCONST ANSWER  ANSWER',
+                   '( R -- R Int )');
+  (* the defining word consumes its initializer *)
+  Ok('does-consume',': MYCONST CREATE , DOES> @ ;  42 MYCONST ANSWER',
+                   '( R -- R )');
+  (* a DOES> word that takes a runtime argument below the data address *)
+  Ok('does-array', ': ARR CREATE CELLS ALLOT DOES> SWAP CELLS + ;  '
+                 + '5 ARR SCORES  2 SCORES @',
+                   '( R -- R Int )');
+  Ok('does-array-store',': ARR CREATE CELLS ALLOT DOES> SWAP CELLS + ;  '
+                 + '5 ARR SCORES  99 0 SCORES !',
+                   '( R -- R )');
+  (* a defining word with no DOES> gives the created word CREATE''s own effect *)
+  Ok('def-nodoes', ': MAKEBUF CREATE 100 ALLOT ;  MAKEBUF B  B',
+                   '( R -- R (Addr Int) )');
+
+  (* negatives *)
+  Bad('cr-noname',  'CREATE');                    (* missing name *)
+  Bad('does-bare',  'DOES> @');                    (* DOES> outside a defining word *)
+  Bad('does-arg-clash',': MYCONST CREATE , DOES> @ ;  "x" MYCONST BADC');
+  Bad('comma-str',  'CREATE TBL "x" ,');           (* , needs an Int *)
+
   WriteLn;
   if Failures = 0 then
   begin

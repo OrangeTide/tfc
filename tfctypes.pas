@@ -614,6 +614,11 @@ begin
   AddSig('CELLS', TEff(Stk(R, [TBase(btInt)]), Stk(R, [TBase(btInt)])));
   AddSig('CELL+', TEff(Stk(R, [TAddr(ea)]), Stk(R, [TAddr(ea)])));
 
+  (* data-space builders, used after CREATE: append a cell/byte or reserve. *)
+  AddSig(',',  TEff(Stk(R, [TBase(btInt)]), Stk(R, [])));
+  AddSig('C,', TEff(Stk(R, [TBase(btInt)]), Stk(R, [])));
+  AddSig('ALLOT', TEff(Stk(R, [TBase(btInt)]), Stk(R, [])));
+
   (* Loop index words, each pushing an Int. They are meaningful only inside a
      DO/LOOP; scoping them to the loop is a later refinement. *)
   AddSig('I',  TEff(Stk(R, []), Stk(R, [TBase(btInt)])));
@@ -650,6 +655,34 @@ end;
 (* Names created by VALUE, with the type TO must store. Per-run, like UserSigs. *)
 var
   ValueNames: array of record Name: ShortString; Typ: PTerm; end;
+
+  (* Defining words: a colon definition whose body uses CREATE. Invoking one
+     consumes per Consume, reads a name, and registers that name with Created
+     (the effect of the word the defining word builds). Per-run. *)
+  DefWords: array of record Name: ShortString; Consume, Created: PEffect; end;
+
+  (* While composing the pre-DOES> part of a defining word, CREATE neither reads
+     a name nor pushes an address: the name is supplied when the defining word is
+     later invoked. Outside that, CREATE is a top-level defining action. *)
+  CreateIsNoName: Boolean = False;
+
+procedure AddDefWord(const name: ShortString; cons, crea: PEffect);
+begin
+  SetLength(DefWords, Length(DefWords) + 1);
+  DefWords[High(DefWords)].Name := UpperCase(name);
+  DefWords[High(DefWords)].Consume := cons;
+  DefWords[High(DefWords)].Created := crea;
+end;
+
+function FindDefWord(const name: ShortString; out cons, crea: PEffect): Boolean;
+var i: Integer; up: ShortString;
+begin
+  up := UpperCase(name);
+  for i := High(DefWords) downto 0 do
+    if DefWords[i].Name = up then
+    begin cons := DefWords[i].Consume; crea := DefWords[i].Created; Exit(True); end;
+  Result := False;
+end;
 
 procedure AddValueName(const name: ShortString; t: PTerm);
 begin
@@ -1178,6 +1211,7 @@ var
   thenE, elseE, condE, bodyE, qbody, pushE: PEffect;
   top: PTerm; rest: TStackType; qterm: PTerm; qeff: PEffect; Rp: Integer;
   top2: PTerm; rest2: TStackType; peff: PEffect; vt: PTerm;
+  cons, crea: PEffect;
 begin
   stopTok := ''; err := '';
   while i < n do
@@ -1383,6 +1417,33 @@ begin
       run^.Outp := rest;
       Inc(i);
     end
+    else if utok = 'CREATE' then
+    begin
+      Inc(i);
+      if CreateIsNoName then
+        (* inside a defining word's pre-DOES> part: the name comes later, and
+           CREATE leaves nothing on the stack here *)
+      else
+      begin
+        (* a top-level CREATE: read the name, which later pushes its data address *)
+        if i >= n then begin err := 'CREATE missing name'; Exit(False); end;
+        Rp := FreshRow;
+        AddUserSig(toks[i], NewEffect(Stk(Rp, []), Stk(Rp, [MkAddr(MkBase(btInt))])));
+        Inc(i);
+      end;
+    end
+    else if utok = 'DOES>' then
+    begin err := 'DOES> outside a defining word'; Exit(False); end
+    else if FindDefWord(utok, cons, crea) then
+    begin
+      (* invoke a defining word: consume its inputs, read the new name, and give
+         that name the synthesized effect of the word being created *)
+      if not ComposeEffect(run, Instantiate(cons), err) then Exit(False);
+      Inc(i);
+      if i >= n then begin err := utok + ' missing name'; Exit(False); end;
+      AddUserSig(toks[i], Instantiate(crea));
+      Inc(i);
+    end
     else if FindType(toks[i]) >= 0 then
     begin
       (* a type name is a value only as `TYPE NEW`: construct a zeroed instance *)
@@ -1474,7 +1535,8 @@ function ParseDefinition(const toks: array of ShortString; n: Integer;
   var i: Integer; out err: AnsiString): Boolean;
 var
   name, st: ShortString;
-  annSig, body, annInst: PEffect;
+  annSig, body, annInst, consume, created: PEffect;
+  j: Integer; hasCreate: Boolean;
 begin
   err := '';
   Inc(i);                 (* past ':' *)
@@ -1483,6 +1545,41 @@ begin
   annSig := nil;
   if (i < n) and (toks[i] = '(') then
     if not ParseAnnotation(toks, n, i, annSig, err) then Exit(False);
+
+  (* A body that uses CREATE defines a defining word: calling it builds a new
+     word. Scan ahead (to the closing ;) to decide. *)
+  hasCreate := False;
+  j := i;
+  while (j < n) and (toks[j] <> ';') do
+  begin
+    if UpperCase(toks[j]) = 'CREATE' then begin hasCreate := True; Break; end;
+    Inc(j);
+  end;
+  if hasCreate then
+  begin
+    (* Pre-DOES> part: the defining action, consumed when the word is invoked.
+       CREATE there neither reads a name nor touches the stack. *)
+    CreateIsNoName := True;
+    consume := IdentityEffect;
+    if not ComposeSeq(consume, name, nil, toks, n, i, ['DOES>', ';'], st, err) then
+    begin CreateIsNoName := False; err := 'in defining word ' + name + ': ' + err; Exit(False); end;
+    CreateIsNoName := False;
+    (* The created word starts by pushing its data address; a DOES> part, if
+       present, then runs over that address. *)
+    created := IdentityEffect;
+    created^.Outp := PushElem(created^.Outp, MkAddr(MkBase(btInt)));
+    if st = 'DOES>' then
+    begin
+      Inc(i);
+      if not ComposeSeq(created, name, nil, toks, n, i, [';'], st, err) then
+      begin err := 'in defining word ' + name + ' DOES>: ' + err; Exit(False); end;
+    end;
+    if st <> ';' then begin err := 'defining word ' + name + ' missing ;'; Exit(False); end;
+    Inc(i);                 (* past ';' *)
+    AddDefWord(name, ApplyEffect(consume), ApplyEffect(created));
+    Exit(True);
+  end;
+
   if annSig <> nil then
     AddUserSig(name, annSig);    (* provisional, so the body may recurse *)
 
@@ -1650,6 +1747,8 @@ begin
   BuildTemplates;
   SetLength(UserSigs, 0);
   SetLength(ValueNames, 0);
+  SetLength(DefWords, 0);
+  CreateIsNoName := False;
   EffStr := ''; ErrMsg := ''; UnifyErr := '';
   SplitTokens(Src, toks, n);
 
