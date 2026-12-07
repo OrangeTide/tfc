@@ -1,5 +1,7 @@
 /tfc
 /tfc.o
+/tfcengine.o
+/tfcengine.ppu
 /userlib.inc
 tests/*.tmp
 tests/*.blk

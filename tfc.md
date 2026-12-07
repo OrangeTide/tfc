@@ -71,6 +71,25 @@ vanilla build, run `make clean` (which removes the generated include), then
 `make tfc`. A library line longer than 255 characters is truncated, so keep
 source lines within that; it is the same limit the prelude uses.
 
+### Embedding the engine
+
+The interpreter is a reusable Free Pascal unit, `tfcengine` (`tfcengine.pas`);
+`tfc.pas` is a thin command-line front end that embeds it. A larger Pascal
+program can do the same:
+
+```pascal
+uses tfcengine;
+begin
+  InitEngine;                 { build dictionary, heap, prelude, baked library }
+  RunProtected('2 3 + .');    { evaluate a line; errors are contained, not fatal }
+end.
+```
+
+The engine writes to the standard `Output` and reads from the standard `Input`,
+which a host can reassign to capture or redirect I/O, and it raises exceptions
+rather than calling `Halt`, so the host keeps control of its own lifecycle.
+`RunScriptStream` and `RunScriptFile` run whole scripts.
+
 ## Values and types
 
 Every stack item is a tagged value. The types are:

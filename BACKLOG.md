@@ -338,14 +338,25 @@ delta is serialized.
 Make the Forth engine usable inside a larger Pascal program (a text editor,
 game, or web server), not only as a standalone CLI.
 
-- Current coupling: tfc is a `program`, not a `unit`, with about 170
-  Write/WriteLn sites, a handful of `ReadLn`, and a few `Halt`. The many
-  `raise Exception` calls are an asset: an embedder can catch engine errors.
-- Work: (a) extract the engine into a `unit` exposing an API such as
-  `InitEngine` / `LoadSource` / `Eval` / `ExecuteWord` / `ShutdownEngine` (plus
-  `SaveImage` / `LoadImage` from goal 2); (b) route output and input through an
-  indirection (a callback or an assignable `Text`) instead of direct
-  WriteLn/ReadLn, so the host owns I/O; (c) keep `Halt` out of the engine path
-  and only in the CLI shell. The CLI becomes a thin consumer of the unit.
-- `LoadUserLib` and `ProcessLine` (goal 1) are the seed of `LoadSource` and
-  `Eval`.
+**Increment 1 done.** The engine is now the `tfcengine` unit (`tfcengine.pas`):
+dictionary, stacks, heap, object store, prelude, metacompiler, and the line
+interpreter. `tfc.pas` is a thin `program` that embeds it, owning argument
+parsing, terminal detection, the banner, and the exit status. The unit exposes
+`InitEngine`, `RunProtected ( -- TRunResult)`, `RunScriptStream`, and
+`RunScriptFile`. `Halt` is gone from the engine (a fatal prelude or baked-library
+error raises, and the host maps it to an exit status); all six `Halt` calls live
+in the CLI. The CLI and an independent demo both build against the unit and the
+full suite passes.
+
+Remaining work:
+- Route output and input through an indirection (a callback or an assignable
+  `Text`) instead of the ~170 direct Write/WriteLn and the ReadLn sites, so a
+  host can capture or supply I/O without reassigning the global Output/Input.
+  Today an embedder redirects the standard Output/Input files, which is enough
+  for many hosts but not all.
+- A `ShutdownEngine` / reset entry so a long-running host can tear down or
+  re-init cleanly (no teardown exists today; the OS reclaims on exit).
+- Richer API as needs appear: `ExecuteWord`, pushing and popping values from the
+  stacks, and `SaveImage` / `LoadImage` once goal 2 lands.
+- `LoadUserLib` and `ProcessLine` (goal 1) are the seed of a future `LoadSource`
+  and `Eval`.

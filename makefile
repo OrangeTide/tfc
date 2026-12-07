@@ -53,7 +53,9 @@ userlib.inc:
 	@echo "Baked $(LIB) into tfc."
 endif
 
-tfc: tfc.pas userlib.inc
+# The engine lives in the tfcengine unit; tfc.pas is the thin CLI front end.
+# FPC compiles the used unit automatically. userlib.inc is included by the unit.
+tfc: tfc.pas tfcengine.pas userlib.inc
 	$(FPC) $(FPCFLAGS) tfc.pas
 
 check: tfc
@@ -113,6 +115,6 @@ regen-icons:
 	$(MAKE) icons
 
 clean:
-	rm -f tfc tfc.o userlib.inc
+	rm -f tfc tfc.o tfcengine.o tfcengine.ppu userlib.inc
 
 .PHONY: check clean install install-desktop uninstall uninstall-desktop icons regen-icons
