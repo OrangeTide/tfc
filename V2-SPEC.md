@@ -10,13 +10,22 @@ effort estimate in engineer-days, not a dated schedule.
 v1 is the current tfc: a dynamically typed Forth. Values carry a runtime type
 tag (`TForthValue`), arithmetic promotes at runtime (`MatchMathTypes`), and the
 only compile-time stack model is the target metacompiler's arity and depth
-checker. v1 stays exactly as it is. It is the working prototype that informed
-this spec, and it remains the dynamic language.
+checker. It is the working prototype that informed this spec, and it remains the
+dynamic language.
 
-v2 is a separate language and a separate implementation. It is statically
-typed: every word has a known stack effect, and a program is checked before it
-runs. Full Forth compatibility is not a goal. Words that cannot be given a
-single static stack effect are adapted or removed rather than kept.
+v2 is statically typed: every word has a known stack effect, and a program is
+checked before it runs. Full Forth compatibility is not a goal. Words that
+cannot be given a single static stack effect are adapted or removed rather than
+kept.
+
+`v1` and `v2` are this project's internal milestone labels, not a public or
+API-facing version scheme (release versioning is separate, SemVer in the
+`VERSION` file). There are no external consumers, so backward compatibility is
+low-stakes. v1 is preserved rather than maintained forever: when the engine
+begins diverging for v2, the working engine is frozen as a snapshot
+(`tfcengine1.pas`, deprecated eventually), and the live, unnumbered
+`tfcengine.pas` evolves into v2. The `v0.1.0` tag already pins v1 in history, so
+the snapshot file is cut only when engine mutation actually starts, not before.
 
 The payoff is that a large class of errors is caught at compile time, before
 the first test runs: stack underflow, arity mismatch, type mismatch, and
@@ -380,25 +389,41 @@ v1 features did.
 
 ## Implementation approach and effort estimate
 
-### Approach: a fresh v2 that forks v1's runtime, not an in-place extension
+### Approach: freeze the v1 engine, evolve the live engine into v2
 
-Two ways to reach v2 were weighed: extend the live v1 interpreter in place, or
-build a separate v2 that forks v1's runtime and adds a static type layer on top.
-The fork is both the spec's intent and the more straightforward path.
+Two ways to reach v2 were weighed: extend the live interpreter in place, or build
+v2 by forking the runtime and adding a static type layer on top. The fork is both
+the spec's intent and the more straightforward path. Concretely (decided for this
+project): freeze the current working engine as a snapshot `tfcengine1.pas` and let
+the live, unnumbered `tfcengine.pas` evolve into v2. The snapshot is the
+deprecated-eventually fallback; the `v0.1.0` tag already pins v1 in history.
 
-Grounding, from the current `tfc.pas` (about 4,950 lines of single-file Pascal,
-a maximalist immediate-mode interpreter):
+Grounding, from the current engine. Since this spec was drafted the engine was
+extracted from the single-file program into a reusable unit, which makes the fork
+cheaper than the estimate below assumed:
 
+- The engine is now the `tfcengine` unit (`tfcengine.pas`, about 7,000 lines), a
+  maximalist immediate-mode interpreter; `tfc.pas` is a thin CLI over it. Forking
+  is a unit copy, and the CLI, I/O hooks, reset/shutdown, and host API
+  (`Eval`/`LoadSource`, stack access) are already factored out.
 - Values are runtime-tagged (`TForthType = (ftInteger, ftDouble, ftReal,
   ftString, ftCodeAddr, ftDataAddr, ftObject)`). There is no `ftBool`.
-- The host `:` compiler has no compile-time stack model at all.
+- The host `:` compiler has no compile-time stack model, but it already buffers a
+  definition into `CompileBuffer` and finalizes at `;`, and `TWord.BodyLen` now
+  records a body's length, so a body is self-describing. The two-phase
+  "buffer, check, then compile" shape step 0 needs is therefore a smaller change
+  than a pure immediate-mode loop would be: the checker runs over the buffered
+  body before `OpSemicolon` commits it.
 - The only existing compile-time checker is the target metacompiler's, and it is
   depth-only (a `MinIn`/`Delta` integer pair per opcode). It counts stack slots.
   It has no type variables, no row variables, and no unifier, so it does not
   reduce the v2 work. It only shows a simpler cousin was built.
 - The object system was already built as v2's runtime substrate: single-receiver
   dispatch, method tables, inheritance by prefix layout, `NEW` with optional
-  `.init`, `SEALED`, `COPY`, `FREE`.
+  `.init`, `SEALED`, `COPY`. It has since been hardened in ways v2's typed object
+  layer (step 6) reuses directly: `FREE` is guarded against use-after-free by a
+  generation stamp in each handle, `=` compares objects by identity, and
+  `DEEP-COPY` provides a recursive value copy.
 
 Extension is the harder path, not the easier one:
 
@@ -414,21 +439,31 @@ Extension is the harder path, not the easier one:
 4. It risks destabilizing a working, tested v1, which this spec says should stay
    exactly as it is.
 
-The fork is cheaper because it reuses v1's engine, object store, dictionary,
+The fork is cheaper because it reuses the engine, object store, dictionary,
 vocabularies, locals, quotation runtime, I/O, and target metacompiler as they
 are. The genuinely new code is the static type layer. So the rewrite here means
-forking the Pascal source, stripping the untypeable words, and adding a type
+copying the engine unit, stripping the untypeable words, and adding a type
 front-end, which is far less work than a from-scratch rebuild.
+
+Sequencing that de-risks the critical path: step 1 (the unifier) is a pure
+function of a token stream and a fixed signature table, with no language and no
+engine dependency. So it is built first as a standalone unit (`tfctypes.pas`)
+with its own test driver, changing no engine code and leaving the running v1
+untouched. The engine freeze (cutting `tfcengine1.pas`) and the strip/two-phase
+work of step 0 happen only once that unit is proven and ready to bind, so no
+irreversible change is made while the highest-risk piece is still unvalidated.
 
 ### Estimate
 
 Engineer-days below are focused solo work. New LOC is net new Pascal on top of
 the forked runtime. Step numbers follow the build order above, with an added
-step 0 for the fork.
+step 0 for the fork. Execution order differs from the numbering: step 1 (the
+standalone `tfctypes` unit) is built first to de-risk, and step 0 (the engine
+freeze and strip) follows once the unifier is proven.
 
 | # | Step | New LOC | Days | Risk |
 |---|------|--------:|-----:|------|
-| 0 | Fork and strip: remove `?DUP`, runtime `PICK`/`ROLL`, `CATCH`/`THROW`, collapse `ftDouble` into one Int, add `ftBool`, restructure the outer loop to two-phase | 300-500 | 2-4 | Med |
+| 0 | Freeze `tfcengine1.pas` and strip/adapt the live engine: remove `?DUP`, runtime `PICK`/`ROLL`, `CATCH`/`THROW`, collapse `ftDouble` into one Int, add `ftBool`, run the checker over the buffered body before `;` commits it (two-phase). Cheaper than first estimated: the unit is already extracted and `CompileBuffer` + `TWord.BodyLen` give the buffering | 250-450 | 2-3 | Med |
 | 1 | Stack-effect algebra and unifier: element type vars, row vars, substitution, occurs-check, composition by unification, core signature table | 600-900 | 5-8 | High |
 | 2 | Colon inference, boundary annotations, required-annotation recursion | 300-500 | 3-5 | Med |
 | 3 | Typed control flow: `IF`/`ELSE`/`THEN` and loops, same-effect branch rule, neutral-body loop rule | 250-400 | 3-4 | Med |
@@ -539,6 +574,14 @@ open question, is not included.
 
 ## Open questions
 
+Locked for the first v2 (to hold the estimate and avoid mid-build redesign):
+explicit numeric conversion only (no implicit `Int` to `Real` widening); a fixed
+overload set only (no type classes); by-reference objects with explicit `COPY`
+(no copy-on-write or value packing); no separate named interface types; modules
+are the existing vocabularies; and the target metacompiler's checker stays
+separate from the host type system. Each item below stays a possible later
+relaxation, not first-build work.
+
 - Implicit `Int` to `Real` widening at well-defined points, versus explicit
   conversion only. The spec adopts explicit only; widening is a possible later
   relaxation.
@@ -559,6 +602,11 @@ open question, is not included.
 This closes the research path that began from the tinylang review. The findings
 that were actionable on v1 (compile-time arity checking on the target, the
 prelude, CASE, locals, records, quotations, exposed compile primitives, target
-macros, RECURSE) are implemented. Static typing turned out to be a language
-redefinition rather than a v1 feature, so it lives here as the v2 design and is
-not scheduled work on v1.
+macros, RECURSE) are implemented. Static typing is a language redefinition
+rather than a v1 feature, so it lives here as the v2 design.
+
+v2 is now scheduled work, not just a design. The plan is phased: Phase 1 builds
+the step-1 unifier as a standalone `tfctypes` unit with its own tests, changing
+no engine code; later phases freeze `tfcengine1.pas`, evolve the live engine, and
+add the typed language in the spec's build order. The fork shape and milestone
+framing above are decided; the open-question items stay deferred.
