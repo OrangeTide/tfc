@@ -20,7 +20,7 @@ interface
 
 type
   TBaseType = (btInt, btReal, btBool, btString);
-  TTermKind = (tkBase, tkElemVar, tkQuot);
+  TTermKind = (tkBase, tkElemVar, tkQuot, tkObj);
 
   PTerm = ^TTerm;
   PEffect = ^TEffect;
@@ -37,6 +37,7 @@ type
     Base: TBaseType;       (* tkBase *)
     VarId: Integer;        (* tkElemVar *)
     QEff: PEffect;         (* tkQuot *)
+    ObjId: Integer;        (* tkObj: index into the type table *)
   end;
 
   TEffect = record
@@ -72,6 +73,32 @@ var
   RowBound: array of Boolean;
   RowVal: array of TStackType;
 
+type
+  (* A method or field accessor: a selector and its external effect template.
+     The receiver is the top input element, a concrete object type. *)
+  TMethodDef = record
+    Sel: ShortString;
+    Eff: PEffect;
+  end;
+
+  (* A nominal object (record) type: a name, an optional single parent, a sealed
+     flag, and a method table that already includes inherited entries re-typed to
+     this type. Field access is desugared into getter/setter methods, so fields
+     need no separate table here. *)
+  TTypeDesc = record
+    Name: ShortString;
+    Parent: Integer;           (* -1 for none *)
+    Sealed: Boolean;
+    Methods: array of TMethodDef;
+  end;
+
+var
+  (* The object types declared by the program, persistent across its definitions
+     and reset per run. Method effect pointers live in EffArena, freed there. *)
+  TypeTable: array of TTypeDesc;
+  (* The receiver type id while checking an M: body, or -1 outside a method. *)
+  CurSelf: Integer = -1;
+
 procedure ResetTypes;
 var i: Integer;
 begin
@@ -82,6 +109,8 @@ begin
   SetLength(ElemBind, 0);
   SetLength(RowBound, 0);
   SetLength(RowVal, 0);
+  SetLength(TypeTable, 0);
+  CurSelf := -1;
 end;
 
 (* --- allocation and fresh variables --- *)
@@ -98,6 +127,13 @@ begin
   Result := NewTerm;
   Result^.Kind := tkBase;
   Result^.Base := b;
+end;
+
+function MkObj(id: Integer): PTerm;
+begin
+  Result := NewTerm;
+  Result^.Kind := tkObj;
+  Result^.ObjId := id;
 end;
 
 function FreshElem: PTerm;
@@ -264,6 +300,14 @@ begin
   end;
   if (a^.Kind = tkQuot) and (b^.Kind = tkQuot) then
     Exit(UnifyEffect(a^.QEff, b^.QEff));
+  if (a^.Kind = tkObj) and (b^.Kind = tkObj) then
+  begin
+    (* Nominal, by exact identity. A child used where a parent is declared
+       (subtype polymorphism) is a deferred refinement, not handled here. *)
+    if a^.ObjId = b^.ObjId then Exit(True);
+    UnifyErr := 'cannot unify ' + TermStr(a) + ' with ' + TermStr(b);
+    Exit(False);
+  end;
   UnifyErr := 'cannot unify ' + TermStr(a) + ' with ' + TermStr(b);
   Result := False;
 end;
@@ -601,6 +645,7 @@ begin
     tkBase: Result := BaseStr(t^.Base);
     tkElemVar: Result := ElemName(t^.VarId);
     tkQuot: Result := '( ' + StackStr(t^.QEff^.Inp) + '-- ' + StackStr(t^.QEff^.Outp) + ')';
+    tkObj: Result := TypeTable[t^.ObjId].Name;
   else
     Result := '?';
   end;
@@ -725,6 +770,64 @@ begin
   else if up = 'STRING' then t := MkBase(btString)
   else Exit(False);
   Result := True;
+end;
+
+(* --- object type table helpers --- *)
+
+function FindType(const name: ShortString): Integer;
+var i: Integer; up: ShortString;
+begin
+  up := UpperCase(name);
+  for i := 0 to High(TypeTable) do
+    if UpperCase(TypeTable[i].Name) = up then Exit(i);
+  Result := -1;
+end;
+
+(* A type name resolves to a base type or a declared object type. *)
+function TypeByName(const name: ShortString; out t: PTerm): Boolean;
+var id: Integer;
+begin
+  if BaseByName(name, t) then Exit(True);
+  id := FindType(name);
+  if id >= 0 then begin t := MkObj(id); Exit(True); end;
+  Result := False;
+end;
+
+(* Look up a selector in a type's method table, which already carries inherited
+   entries. Returns the stored (un-instantiated) effect template. *)
+function FindMethod(typeId: Integer; const sel: ShortString; out eff: PEffect): Boolean;
+var i: Integer; up: ShortString;
+begin
+  up := UpperCase(sel);
+  for i := 0 to High(TypeTable[typeId].Methods) do
+    if UpperCase(TypeTable[typeId].Methods[i].Sel) = up then
+    begin eff := TypeTable[typeId].Methods[i].Eff; Exit(True); end;
+  Result := False;
+end;
+
+(* Add a selector to a type, or override it if already present. *)
+procedure AddMethod(typeId: Integer; const sel: ShortString; eff: PEffect);
+var i: Integer; up: ShortString;
+begin
+  up := UpperCase(sel);
+  for i := 0 to High(TypeTable[typeId].Methods) do
+    if UpperCase(TypeTable[typeId].Methods[i].Sel) = up then
+    begin TypeTable[typeId].Methods[i].Eff := eff; Exit; end;
+  SetLength(TypeTable[typeId].Methods, Length(TypeTable[typeId].Methods) + 1);
+  TypeTable[typeId].Methods[High(TypeTable[typeId].Methods)].Sel := sel;
+  TypeTable[typeId].Methods[High(TypeTable[typeId].Methods)].Eff := eff;
+end;
+
+(* Clone a parent method's effect for a child, replacing the receiver (the top
+   input element) with the child's object type. Return-type Self polymorphism is
+   a deferred refinement, so other positions are copied verbatim. *)
+function RetypeReceiver(eff: PEffect; childId: Integer): PEffect;
+var inst: PEffect; ni: Integer;
+begin
+  inst := Instantiate(eff);
+  ni := Length(inst^.Inp.Elems);
+  if ni > 0 then inst^.Inp.Elems[ni - 1] := MkObj(childId);
+  Result := ApplyEffect(inst);
 end;
 
 (* Fresh instance of a token's signature. defName/defSig give the word currently
@@ -888,6 +991,32 @@ begin
   Result := True;
 end;
 
+(* Dispatch a selector call at a call site: the receiver is the top of stack and
+   its concrete object type must be statically known (the compile-time vtable).
+   Its method effect is instantiated and composed. A receiver whose type is not a
+   known object is rejected; runtime dispatch on a parent type is a v1-runtime
+   concern, out of this standalone checker. *)
+function ComposeSelector(run: PEffect; const sel: ShortString; out err: AnsiString): Boolean;
+var top: PTerm; rest: TStackType; eff, inst: PEffect; id: Integer;
+begin
+  err := '';
+  EnsureTop(run^.Outp, top, rest);
+  top := Resolve(top);
+  if top^.Kind <> tkObj then
+  begin
+    err := 'selector ' + sel + ' needs an object receiver, found ' + TermStr(top);
+    Exit(False);
+  end;
+  id := top^.ObjId;
+  if not FindMethod(id, sel, eff) then
+  begin
+    err := 'type ' + TypeTable[id].Name + ' has no method ' + sel;
+    Exit(False);
+  end;
+  inst := Instantiate(eff);
+  Result := ComposeEffect(run, inst, err);
+end;
+
 (* Compose a sequence of tokens into run, handling literals, words, and the
    control-flow constructs, until a token in stops is seen at this level (its
    name is returned in stopTok, with i left pointing at it) or the tokens run
@@ -1012,6 +1141,29 @@ begin
       if not ComposeArith(run, utok, err) then Exit(False);
       Inc(i);
     end
+    else if utok = 'SELF' then
+    begin
+      if CurSelf < 0 then begin err := 'SELF used outside a method body'; Exit(False); end;
+      Rp := FreshRow;
+      pushE := NewEffect(Stk(Rp, []), Stk(Rp, [MkObj(CurSelf)]));
+      if not ComposeEffect(run, pushE, err) then Exit(False);
+      Inc(i);
+    end
+    else if FindType(toks[i]) >= 0 then
+    begin
+      (* a type name is a value only as `TYPE NEW`: construct a zeroed instance *)
+      if (i + 1 >= n) or (UpperCase(toks[i + 1]) <> 'NEW') then
+      begin err := 'type name ' + toks[i] + ' is only valid before NEW'; Exit(False); end;
+      Rp := FreshRow;
+      pushE := NewEffect(Stk(Rp, []), Stk(Rp, [MkObj(FindType(toks[i]))]));
+      if not ComposeEffect(run, pushE, err) then Exit(False);
+      Inc(i); Inc(i);         (* past TYPE NEW *)
+    end
+    else if (Length(toks[i]) >= 2) and (toks[i][1] = '.') and not IsRealLiteral(toks[i]) then
+    begin
+      if not ComposeSelector(run, toks[i], err) then Exit(False);
+      Inc(i);
+    end
     else
     begin
       if not StepWord(toks[i], defName, defSig, run, err) then Exit(False);
@@ -1062,7 +1214,7 @@ begin
     end
     else
     begin
-      if not BaseByName(toks[i], t) then t := VarFor(toks[i]);
+      if not TypeByName(toks[i], t) then t := VarFor(toks[i]);
       if side = 0 then
       begin
         SetLength(inElems, Length(inElems) + 1);
@@ -1137,6 +1289,121 @@ begin
   Result := True;
 end;
 
+(* Parse `OBJECT NAME [EXTENDS PARENT] <field-decls> END-OBJECT`. Each field
+   `<Type> FIELD .name` generates a getter `.name ( R Self -- R T )` and a setter
+   `.name! ( R T Self -- R )`. A child seeds its method table from its parent,
+   re-typing each inherited receiver to the child. *)
+function ParseObject(const toks: array of ShortString; n: Integer;
+  var i: Integer; out err: AnsiString): Boolean;
+var
+  name, sel, setsel: ShortString;
+  id, parent, j, Rr: Integer;
+  fterm: PTerm; getEff, setEff: PEffect;
+begin
+  err := '';
+  Inc(i);                 (* past OBJECT *)
+  if i >= n then begin err := 'OBJECT missing name'; Exit(False); end;
+  name := toks[i]; Inc(i);
+  if FindType(name) >= 0 then begin err := 'type ' + name + ' already defined'; Exit(False); end;
+  parent := -1;
+  if (i < n) and (UpperCase(toks[i]) = 'EXTENDS') then
+  begin
+    Inc(i);
+    if i >= n then begin err := 'EXTENDS missing parent type'; Exit(False); end;
+    parent := FindType(toks[i]);
+    if parent < 0 then begin err := 'unknown parent type ' + toks[i]; Exit(False); end;
+    Inc(i);
+  end;
+
+  (* register before the fields so a field may name the type itself *)
+  SetLength(TypeTable, Length(TypeTable) + 1);
+  id := High(TypeTable);
+  TypeTable[id].Name := name;
+  TypeTable[id].Parent := parent;
+  TypeTable[id].Sealed := False;
+  SetLength(TypeTable[id].Methods, 0);
+  if parent >= 0 then
+    for j := 0 to High(TypeTable[parent].Methods) do
+      AddMethod(id, TypeTable[parent].Methods[j].Sel,
+                RetypeReceiver(TypeTable[parent].Methods[j].Eff, id));
+
+  while (i < n) and (UpperCase(toks[i]) <> 'END-OBJECT') do
+  begin
+    if not TypeByName(toks[i], fterm) then
+    begin err := 'object ' + name + ': unknown field type ' + toks[i]; Exit(False); end;
+    Inc(i);
+    if (i >= n) or (UpperCase(toks[i]) <> 'FIELD') then
+    begin err := 'object ' + name + ': expected FIELD after a type'; Exit(False); end;
+    Inc(i);
+    if i >= n then begin err := 'object ' + name + ': FIELD missing selector'; Exit(False); end;
+    sel := toks[i]; Inc(i);
+    setsel := sel + '!';
+    Rr := FreshRow;
+    getEff := NewEffect(Stk(Rr, [MkObj(id)]), Stk(Rr, [fterm]));
+    AddMethod(id, sel, ApplyEffect(getEff));
+    Rr := FreshRow;
+    setEff := NewEffect(Stk(Rr, [fterm, MkObj(id)]), Stk(Rr, []));
+    AddMethod(id, setsel, ApplyEffect(setEff));
+  end;
+  if i >= n then begin err := 'object ' + name + ' missing END-OBJECT'; Exit(False); end;
+  Inc(i);                 (* past END-OBJECT *)
+  Result := True;
+end;
+
+(* Parse `M: TYPE .sel body ;`. The body is inferred like a colon word, with the
+   receiver available via SELF (type TYPE) and consumed from the stack at entry.
+   The external effect puts the receiver on top of the body's input. *)
+function ParseMethod(const toks: array of ShortString; n: Integer;
+  var i: Integer; out err: AnsiString): Boolean;
+var
+  tname, sel, st: ShortString;
+  id, savedSelf: Integer;
+  body, methodEff: PEffect;
+begin
+  err := '';
+  Inc(i);                 (* past M: *)
+  if i >= n then begin err := 'M: missing type name'; Exit(False); end;
+  tname := toks[i];
+  id := FindType(tname);
+  if id < 0 then begin err := 'M: unknown type ' + tname; Exit(False); end;
+  if TypeTable[id].Sealed then begin err := 'type ' + tname + ' is sealed'; Exit(False); end;
+  Inc(i);
+  if i >= n then begin err := 'M: ' + tname + ' missing selector'; Exit(False); end;
+  sel := toks[i]; Inc(i);
+
+  savedSelf := CurSelf;
+  CurSelf := id;
+  body := IdentityEffect;
+  if not ComposeSeq(body, '', nil, toks, n, i, [';'], st, err) then
+  begin
+    CurSelf := savedSelf;
+    err := 'in method ' + tname + ' ' + sel + ': ' + err;
+    Exit(False);
+  end;
+  CurSelf := savedSelf;
+  if st <> ';' then begin err := 'method ' + tname + ' ' + sel + ' missing ;'; Exit(False); end;
+  Inc(i);                 (* past ';' *)
+
+  methodEff := NewEffect(PushElem(body^.Inp, MkObj(id)), body^.Outp);
+  AddMethod(id, sel, ApplyEffect(methodEff));
+  Result := True;
+end;
+
+(* Parse `SEALED TYPE`: close a type to further M: attachment. *)
+function ParseSealed(const toks: array of ShortString; n: Integer;
+  var i: Integer; out err: AnsiString): Boolean;
+var id: Integer;
+begin
+  err := '';
+  Inc(i);                 (* past SEALED *)
+  if i >= n then begin err := 'SEALED missing type name'; Exit(False); end;
+  id := FindType(toks[i]);
+  if id < 0 then begin err := 'SEALED unknown type ' + toks[i]; Exit(False); end;
+  TypeTable[id].Sealed := True;
+  Inc(i);
+  Result := True;
+end;
+
 function CheckProgram(const Src: AnsiString; out EffStr: AnsiString;
   out ErrMsg: AnsiString): Boolean;
 var
@@ -1159,10 +1426,23 @@ begin
     begin
       if not ParseDefinition(toks, n, i, ErrMsg) then Exit(False);
     end
+    else if UpperCase(toks[i]) = 'OBJECT' then
+    begin
+      if not ParseObject(toks, n, i, ErrMsg) then Exit(False);
+    end
+    else if UpperCase(toks[i]) = 'M:' then
+    begin
+      if not ParseMethod(toks, n, i, ErrMsg) then Exit(False);
+    end
+    else if UpperCase(toks[i]) = 'SEALED' then
+    begin
+      if not ParseSealed(toks, n, i, ErrMsg) then Exit(False);
+    end
     else
     begin
-      (* compose top-level words and control flow until the next definition *)
-      if not ComposeSeq(run, '', nil, toks, n, i, [':'], st, ErrMsg) then Exit(False);
+      (* compose top-level words and control flow until the next statement *)
+      if not ComposeSeq(run, '', nil, toks, n, i, [':', 'OBJECT', 'M:', 'SEALED'],
+                        st, ErrMsg) then Exit(False);
     end;
   end;
 

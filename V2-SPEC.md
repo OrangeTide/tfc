@@ -274,12 +274,17 @@ same way they apply to methods.
 
 ### Defining types and methods
 
-A type is defined with its fields, optionally extending a single parent:
+A type is defined with its fields, optionally extending a single parent with
+`EXTENDS`:
 
 ```
 OBJECT POINT
   Int FIELD .X
   Int FIELD .Y
+END-OBJECT
+
+OBJECT POINT3 EXTENDS POINT
+  Int FIELD .Z
 END-OBJECT
 ```
 
@@ -287,9 +292,17 @@ Methods are attached with a standalone defining word, which also serves later
 open extension and override:
 
 ```
-M: POINT .area   .X .Y * ;          \ attach .area to POINT
-M: CIRCLE .area  .R .R * 3 * ;       \ override on a derived type
+M: POINT .area   SELF .X SELF .Y * ;   \ attach .area to POINT
+M: CIRCLE .area  SELF .R SELF .R * 3 * ; \ override on a derived type
 ```
+
+A selector always consumes its receiver from the top of the stack, with effect
+`( R Self -- R T )`, both at an external call site and inside a method body.
+Inside an `M:` body the `SELF` word pushes the receiver, so `SELF .X` reads the
+receiver's `.X` field. This keeps selectors uniform everywhere and leaves room
+for a later `SUPER` word to reach a parent's overridden method. A child reads an
+inherited field the same way, `SELF .X`, since prefix layout makes the parent's
+fields the child's leading fields.
 
 `M:` on a type whose parent already has that selector overrides it for the
 derived type. `SEALED POINT` marks a type closed, after which `M:` on it
@@ -662,3 +675,24 @@ Progress:
   type (for example `: RSQ ( Real -- Real ) DUP * ;` is a Real multiply). The
   body-matches-annotation check then only unifies the output. Covered by new
   `tctest` cases, positive and negative. Still standalone.
+- **Step 6 done (standalone layer).** Records and objects as nominal object
+  types. `OBJECT NAME [EXTENDS PARENT] <Type> FIELD .sel ... END-OBJECT` declares
+  a type; each field generates a getter `.sel ( R Self -- R T )` and a setter
+  `.sel! ( R T Self -- R )`. Methods attach with `M: TYPE .sel body ;`, inferred
+  like a colon word with the receiver available through the `SELF` word (consumed
+  at entry, so the external effect puts the receiver on top of the body's input).
+  Selectors always consume their receiver and dispatch at compile time on the
+  statically known object type on top of stack (the compile-time vtable); a
+  non-object or unknown receiver type is a located error. `TYPE NEW` constructs
+  an instance. `SEALED TYPE` refuses further `M:`. Single-parent inheritance
+  copies the parent method table into the child, re-typing each receiver to the
+  child, so inherited getters and methods work on a child handle. Object types
+  are usable in `( ... -- ... )` annotations. Decisions taken here, not pinned in
+  the prose above: `EXTENDS` for inheritance, and an explicit `SELF` word rather
+  than an implicit receiver. Deferred refinements: subtype polymorphism (passing
+  a child where a parent type is declared; unification is by exact identity for
+  now), `.init` constructors run by `NEW`, a `SUPER` call to a parent's
+  overridden method, Self-return re-typing on inheritance, and self-recursive
+  methods through their own selector. The runtime half (the value-cell object
+  store) is forked from v1 at integration (step 0), not in this unit. Covered by
+  new `tctest` cases, positive and negative. Still standalone.
