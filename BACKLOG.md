@@ -2,6 +2,13 @@
 
 Ideas and research queued for later; not yet scheduled work.
 
+## Releases
+
+- **v0.1.0** tagged (annotated tag `v0.1.0`). First SemVer release; language
+  milestone v1. Covers the full v1 language plus the distribution and embedding
+  work (baked libraries, the embeddable `tfcengine` unit with output/input
+  hooks, reset/shutdown, the run-and-stack host API, and binary session images).
+
 ## tinylang research: findings
 
 Reviewed `~/Vibe/tinylang` (a Forth-family seed language: tiny C kernel plus a
