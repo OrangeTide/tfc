@@ -104,6 +104,28 @@ begin
   (* a later definition shadows; unknown still caught inside a body *)
   Bad('body-unknown',': BADBODY NOPE ;');
 
+  (* --- step 3: typed control flow --- *)
+
+  (* IF/ELSE/THEN: both arms same effect; here both leave one Int *)
+  Ok('if-else',     ': ABS1 ( Int -- Int ) DUP 0 < IF 0 SWAP - ELSE THEN ;  5 ABS1',
+                    '( R -- R Int )');
+  Ok('if-both-push','1 2 < IF 10 ELSE 20 THEN', '( R -- R Int )');
+  (* single-armed IF requires a neutral then-arm *)
+  Ok('if-neutral',  ': BUMP? ( Int Bool -- Int ) IF 1 + THEN ;', '( R -- R )');
+  Bad('if-arms-diff','1 2 < IF 10 ELSE THEN');   (* then leaves Int, else leaves nothing *)
+  Bad('if-needs-bool','5 IF 1 ELSE 2 THEN');     (* IF wants Bool, gets Int *)
+  Bad('if-single-nonneutral','1 2 < IF 5 THEN'); (* single-armed arm not neutral *)
+
+  (* counted loop: body must be stack-neutral; consumes limit and index *)
+  Ok('do-loop',     ': SUMLOOP ( Int Int -- ) DO LOOP ;', '( R -- R )');
+  Ok('do-i',        ': USEI ( Int Int -- ) DO I DROP LOOP ;', '( R -- R )');
+  Bad('do-nonneutral','3 0 DO 1 LOOP');          (* body pushes without dropping *)
+
+  (* pre-test and post-test loops *)
+  Ok('begin-until', ': CDOWN ( Int -- ) BEGIN 1 - DUP 0 = UNTIL DROP ;', '( R -- R )');
+  Ok('begin-while', ': CW ( Int -- ) BEGIN DUP 0 > WHILE 1 - REPEAT DROP ;', '( R -- R )');
+  Bad('until-nobool','BEGIN 1 UNTIL');           (* UNTIL body leaves Int, not Bool *)
+
   WriteLn;
   if Failures = 0 then
   begin

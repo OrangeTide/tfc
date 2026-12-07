@@ -629,3 +629,11 @@ Progress:
   an unannotated self-call is rejected. Covered by new `tctest` cases. Known
   gap, deferred: a declared annotation more general than the body is accepted
   rather than rejected (no generality check yet).
+- **Step 3 done.** Typed control flow via a recursive composer. `IF`/`ELSE`/`THEN`
+  consumes a `Bool` and requires both arms to have the same stack effect; a
+  single-armed `IF` requires a neutral then-arm. `BEGIN`/`UNTIL` requires the
+  body to leave one `Bool`; `BEGIN`/`WHILE`/`REPEAT` requires a `Bool`-leaving
+  condition and a neutral body; `DO`/`LOOP` consumes a limit and index and
+  requires a neutral body. `I` and `J` push `Int` (loop-scoping them is a later
+  refinement). Covered by new `tctest` cases, positive and negative. Still
+  standalone.

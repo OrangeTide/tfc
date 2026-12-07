@@ -519,6 +519,11 @@ begin
   AddSig('<',  TEff(Stk(R, [TBase(btInt), TBase(btInt)]), Stk(R, [TBase(btBool)])));
   AddSig('>',  TEff(Stk(R, [TBase(btInt), TBase(btInt)]), Stk(R, [TBase(btBool)])));
 
+  (* Loop index words, each pushing an Int. They are meaningful only inside a
+     DO/LOOP; scoping them to the loop is a later refinement. *)
+  AddSig('I',  TEff(Stk(R, []), Stk(R, [TBase(btInt)])));
+  AddSig('J',  TEff(Stk(R, []), Stk(R, [TBase(btInt)])));
+
   TmplRowN := 1;
   TemplatesBuilt := True;
 end;
@@ -706,18 +711,147 @@ begin
   Result := True;
 end;
 
+(* Compose an effect e onto the running effect by unifying the running output
+   with e's input and advancing. *)
+function ComposeEffect(run, e: PEffect; out err: AnsiString): Boolean;
+begin
+  err := '';
+  if not UnifyStack(run^.Outp, e^.Inp) then begin err := UnifyErr; Exit(False); end;
+  run^.Outp := e^.Outp;
+  Result := True;
+end;
+
 (* Compose one word into the running effect. *)
 function StepWord(const tok, defName: ShortString; defSig, run: PEffect;
   out err: AnsiString): Boolean;
 var inst: PEffect;
 begin
   if not SigInstance(tok, defName, defSig, inst, err) then Exit(False);
-  if not UnifyStack(run^.Outp, inst^.Inp) then
+  Result := ComposeEffect(run, inst, err);
+end;
+
+(* small effect templates used by the control-flow rules, fresh per call *)
+function EffPopBool: PEffect;
+var R: Integer;
+begin R := FreshRow; Result := NewEffect(Stk(R, [MkBase(btBool)]), Stk(R, [])); end;
+
+function EffPushBool: PEffect;   (* ( R -- R Bool ): a loop condition's required shape *)
+var R: Integer;
+begin R := FreshRow; Result := NewEffect(Stk(R, []), Stk(R, [MkBase(btBool)])); end;
+
+function EffDoConsume: PEffect;  (* ( R Int Int -- R ): DO takes limit and index *)
+var R: Integer;
+begin R := FreshRow;
+  Result := NewEffect(Stk(R, [MkBase(btInt), MkBase(btInt)]), Stk(R, [])); end;
+
+function Neutral(const s: TStackType): PEffect;  (* ( s -- s ) *)
+begin Result := NewEffect(s, s); end;
+
+function InStops(const tok: ShortString; const stops: array of ShortString): Boolean;
+var j: Integer;
+begin
+  for j := 0 to High(stops) do if stops[j] = tok then Exit(True);
+  Result := False;
+end;
+
+(* Compose a sequence of tokens into run, handling literals, words, and the
+   control-flow constructs, until a token in stops is seen at this level (its
+   name is returned in stopTok, with i left pointing at it) or the tokens run
+   out (stopTok = ''). Recurses for branch arms and loop bodies. *)
+function ComposeSeq(run: PEffect; const defName: ShortString; defSig: PEffect;
+  const toks: array of ShortString; n: Integer; var i: Integer;
+  const stops: array of ShortString; out stopTok: ShortString;
+  out err: AnsiString): Boolean;
+var
+  utok, st: ShortString;
+  thenE, elseE, condE, bodyE: PEffect;
+begin
+  stopTok := ''; err := '';
+  while i < n do
   begin
-    err := UnifyErr;
-    Exit(False);
+    utok := UpperCase(toks[i]);
+    if InStops(utok, stops) then begin stopTok := utok; Exit(True); end;
+
+    if toks[i] = '(' then
+    begin
+      while (i < n) and (toks[i] <> ')') do Inc(i);
+      if i < n then Inc(i);
+      Continue;
+    end;
+
+    if utok = 'IF' then
+    begin
+      Inc(i);
+      if not ComposeEffect(run, EffPopBool, err) then Exit(False);
+      thenE := IdentityEffect;
+      if not ComposeSeq(thenE, defName, defSig, toks, n, i, ['ELSE', 'THEN'], st, err) then Exit(False);
+      if st = '' then begin err := 'IF without THEN'; Exit(False); end;
+      if st = 'ELSE' then
+      begin
+        Inc(i);
+        elseE := IdentityEffect;
+        if not ComposeSeq(elseE, defName, defSig, toks, n, i, ['THEN'], st, err) then Exit(False);
+        if st <> 'THEN' then begin err := 'IF/ELSE without THEN'; Exit(False); end;
+        Inc(i);
+      end
+      else
+      begin
+        Inc(i);                 (* past THEN *)
+        elseE := IdentityEffect; (* single-armed: the else is empty, hence neutral *)
+      end;
+      if not (UnifyStack(thenE^.Inp, elseE^.Inp) and UnifyStack(thenE^.Outp, elseE^.Outp)) then
+      begin err := 'IF branches have different stack effects: ' + UnifyErr; Exit(False); end;
+      if not ComposeEffect(run, thenE, err) then Exit(False);
+    end
+    else if utok = 'BEGIN' then
+    begin
+      Inc(i);
+      condE := IdentityEffect;
+      if not ComposeSeq(condE, defName, defSig, toks, n, i, ['UNTIL', 'WHILE'], st, err) then Exit(False);
+      if st = 'UNTIL' then
+      begin
+        Inc(i);
+        (* body (to UNTIL) must leave one Bool: ( A -- A Bool ) *)
+        if not UnifyEffect(condE, EffPushBool) then
+        begin err := 'BEGIN/UNTIL body must leave one Bool: ' + UnifyErr; Exit(False); end;
+        if not ComposeEffect(run, Neutral(condE^.Inp), err) then Exit(False);
+      end
+      else if st = 'WHILE' then
+      begin
+        Inc(i);
+        if not UnifyEffect(condE, EffPushBool) then
+        begin err := 'BEGIN/WHILE condition must leave one Bool: ' + UnifyErr; Exit(False); end;
+        bodyE := IdentityEffect;
+        if not ComposeSeq(bodyE, defName, defSig, toks, n, i, ['REPEAT'], st, err) then Exit(False);
+        if st <> 'REPEAT' then begin err := 'BEGIN/WHILE without REPEAT'; Exit(False); end;
+        Inc(i);
+        if not UnifyStack(bodyE^.Inp, bodyE^.Outp) then
+        begin err := 'BEGIN/WHILE body must be stack-neutral: ' + UnifyErr; Exit(False); end;
+        if not UnifyStack(condE^.Inp, bodyE^.Inp) then
+        begin err := 'BEGIN/WHILE loop stack mismatch: ' + UnifyErr; Exit(False); end;
+        if not ComposeEffect(run, Neutral(condE^.Inp), err) then Exit(False);
+      end
+      else
+      begin err := 'BEGIN without UNTIL or WHILE'; Exit(False); end;
+    end
+    else if utok = 'DO' then
+    begin
+      Inc(i);
+      if not ComposeEffect(run, EffDoConsume, err) then Exit(False);
+      bodyE := IdentityEffect;
+      if not ComposeSeq(bodyE, defName, defSig, toks, n, i, ['LOOP'], st, err) then Exit(False);
+      if st <> 'LOOP' then begin err := 'DO without LOOP'; Exit(False); end;
+      Inc(i);
+      if not UnifyStack(bodyE^.Inp, bodyE^.Outp) then
+      begin err := 'DO/LOOP body must be stack-neutral: ' + UnifyErr; Exit(False); end;
+      if not ComposeEffect(run, Neutral(bodyE^.Inp), err) then Exit(False);
+    end
+    else
+    begin
+      if not StepWord(toks[i], defName, defSig, run, err) then Exit(False);
+      Inc(i);
+    end;
   end;
-  run^.Outp := inst^.Outp;
   Result := True;
 end;
 
@@ -787,7 +921,7 @@ end;
 function ParseDefinition(const toks: array of ShortString; n: Integer;
   var i: Integer; out err: AnsiString): Boolean;
 var
-  name: ShortString;
+  name, st: ShortString;
   annSig, body, annInst: PEffect;
 begin
   err := '';
@@ -801,17 +935,12 @@ begin
     AddUserSig(name, annSig);    (* provisional, so the body may recurse *)
 
   body := IdentityEffect;
-  while (i < n) and (toks[i] <> ';') do
+  if not ComposeSeq(body, name, annSig, toks, n, i, [';'], st, err) then
   begin
-    if toks[i] = ':' then begin err := 'nested : in definition ' + name; Exit(False); end;
-    if not StepWord(toks[i], name, annSig, body, err) then
-    begin
-      err := 'in definition ' + name + ': ' + err;
-      Exit(False);
-    end;
-    Inc(i);
+    err := 'in definition ' + name + ': ' + err;
+    Exit(False);
   end;
-  if (i >= n) or (toks[i] <> ';') then begin err := 'definition ' + name + ' missing ;'; Exit(False); end;
+  if st <> ';' then begin err := 'definition ' + name + ' missing ;'; Exit(False); end;
   Inc(i);                 (* past ';' *)
 
   if annSig <> nil then
@@ -835,6 +964,7 @@ var
   toks: array[0..4095] of ShortString;
   n, i: Integer;
   run: PEffect;
+  st: ShortString;
 begin
   ResetTypes;
   BuildTemplates;
@@ -850,20 +980,10 @@ begin
     begin
       if not ParseDefinition(toks, n, i, ErrMsg) then Exit(False);
     end
-    else if toks[i] = '(' then
-    begin
-      (* a top-level annotation/comment: skip to the matching ) *)
-      while (i < n) and (toks[i] <> ')') do Inc(i);
-      if i < n then Inc(i);
-    end
     else
     begin
-      if not StepWord(toks[i], '', nil, run, ErrMsg) then
-      begin
-        ErrMsg := 'at token ' + IntToStr(i + 1) + ' (' + toks[i] + '): ' + ErrMsg;
-        Exit(False);
-      end;
-      Inc(i);
+      (* compose top-level words and control flow until the next definition *)
+      if not ComposeSeq(run, '', nil, toks, n, i, [':'], st, ErrMsg) then Exit(False);
     end;
   end;
 
