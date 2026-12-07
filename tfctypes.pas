@@ -20,7 +20,7 @@ interface
 
 type
   TBaseType = (btInt, btReal, btBool, btString);
-  TTermKind = (tkBase, tkElemVar, tkQuot, tkObj);
+  TTermKind = (tkBase, tkElemVar, tkQuot, tkObj, tkAddr);
 
   PTerm = ^TTerm;
   PEffect = ^TEffect;
@@ -38,6 +38,7 @@ type
     VarId: Integer;        (* tkElemVar *)
     QEff: PEffect;         (* tkQuot *)
     ObjId: Integer;        (* tkObj: index into the type table *)
+    Elem: PTerm;           (* tkAddr: the pointed-at element type *)
   end;
 
   TEffect = record
@@ -136,6 +137,13 @@ begin
   Result^.ObjId := id;
 end;
 
+function MkAddr(elem: PTerm): PTerm;
+begin
+  Result := NewTerm;
+  Result^.Kind := tkAddr;
+  Result^.Elem := elem;
+end;
+
 function FreshElem: PTerm;
 begin
   Result := NewTerm;
@@ -231,6 +239,7 @@ begin
     tkElemVar: Result := (t^.VarId = v);
     tkQuot: Result := OccursElemStack(v, t^.QEff^.Inp) or
                       OccursElemStack(v, t^.QEff^.Outp);
+    tkAddr: Result := OccursElem(v, t^.Elem);
   else
     Result := False;
   end;
@@ -254,6 +263,8 @@ begin
   t := Resolve(t);
   if t^.Kind = tkQuot then
     Result := OccursRowStack(r, t^.QEff^.Inp) or OccursRowStack(r, t^.QEff^.Outp)
+  else if t^.Kind = tkAddr then
+    Result := OccursRowTerm(r, t^.Elem)
   else
     Result := False;
 end;
@@ -308,6 +319,8 @@ begin
     UnifyErr := 'cannot unify ' + TermStr(a) + ' with ' + TermStr(b);
     Exit(False);
   end;
+  if (a^.Kind = tkAddr) and (b^.Kind = tkAddr) then
+    Exit(UnifyTerm(a^.Elem, b^.Elem));  (* Addr a ~ Addr b iff a ~ b *)
   UnifyErr := 'cannot unify ' + TermStr(a) + ' with ' + TermStr(b);
   Result := False;
 end;
@@ -429,6 +442,7 @@ begin
     tkBase: Result := MkBase(t^.Base);
     tkElemVar: Result := MapElem(t^.VarId);
     tkQuot: Result := MkQuot(InstEffect(t^.QEff));
+    tkAddr: Result := MkAddr(InstTerm(t^.Elem));
   else
     Result := t;
   end;
@@ -474,6 +488,7 @@ begin
     tkBase: Result := MkBase(t^.Base);
     tkElemVar: Result := t;                  (* unbound var: keep it *)
     tkQuot: Result := MkQuot(ApplyEffect(t^.QEff));
+    tkAddr: Result := MkAddr(ApplyTerm(t^.Elem));
   else
     Result := t;
   end;
@@ -522,6 +537,11 @@ function TElem(id: Integer): PTerm;
 begin
   Result := TNewTerm; Result^.Kind := tkElemVar; Result^.VarId := id;
   if id + 1 > TmplElemN then TmplElemN := id + 1;
+end;
+
+function TAddr(elem: PTerm): PTerm;
+begin
+  Result := TNewTerm; Result^.Kind := tkAddr; Result^.Elem := elem;
 end;
 
 function TEff(const inp, outp: TStackType): PEffect;
@@ -580,6 +600,20 @@ begin
   AddSig('MIN', TEff(Stk(R, [TBase(btInt), TBase(btInt)]), Stk(R, [TBase(btInt)])));
   AddSig('MAX', TEff(Stk(R, [TBase(btInt), TBase(btInt)]), Stk(R, [TBase(btInt)])));
 
+  (* Typed memory access over Addr a. Fetch yields the element type, store takes
+     it. The defining words VARIABLE/BUFFER: make an (Addr Int). Address stepping
+     is byte-granular (matching the runtime): see ComposeArith for + and -, and
+     CELLS/CELL+ below. Scaled pointer arithmetic is a deferred refinement. *)
+  AddSig('@',  TEff(Stk(R, [TAddr(ea)]), Stk(R, [ea])));
+  AddSig('!',  TEff(Stk(R, [ea, TAddr(ea)]), Stk(R, [])));
+  AddSig('+!', TEff(Stk(R, [TBase(btInt), TAddr(TBase(btInt))]), Stk(R, [])));
+  AddSig('C@', TEff(Stk(R, [TAddr(ea)]), Stk(R, [TBase(btInt)])));
+  AddSig('C!', TEff(Stk(R, [TBase(btInt), TAddr(ea)]), Stk(R, [])));
+  AddSig('F@', TEff(Stk(R, [TAddr(ea)]), Stk(R, [TBase(btReal)])));
+  AddSig('F!', TEff(Stk(R, [TBase(btReal), TAddr(ea)]), Stk(R, [])));
+  AddSig('CELLS', TEff(Stk(R, [TBase(btInt)]), Stk(R, [TBase(btInt)])));
+  AddSig('CELL+', TEff(Stk(R, [TAddr(ea)]), Stk(R, [TAddr(ea)])));
+
   (* Loop index words, each pushing an Int. They are meaningful only inside a
      DO/LOOP; scoping them to the loop is a later refinement. *)
   AddSig('I',  TEff(Stk(R, []), Stk(R, [TBase(btInt)])));
@@ -611,6 +645,26 @@ begin
   for i := 0 to High(Sigs) do
     if Sigs[i].Name = up then Exit(Sigs[i].Eff);
   Result := nil;
+end;
+
+(* Names created by VALUE, with the type TO must store. Per-run, like UserSigs. *)
+var
+  ValueNames: array of record Name: ShortString; Typ: PTerm; end;
+
+procedure AddValueName(const name: ShortString; t: PTerm);
+begin
+  SetLength(ValueNames, Length(ValueNames) + 1);
+  ValueNames[High(ValueNames)].Name := UpperCase(name);
+  ValueNames[High(ValueNames)].Typ := t;
+end;
+
+function FindValueName(const name: ShortString; out t: PTerm): Boolean;
+var i: Integer; up: ShortString;
+begin
+  up := UpperCase(name);
+  for i := High(ValueNames) downto 0 do
+    if ValueNames[i].Name = up then begin t := ValueNames[i].Typ; Exit(True); end;
+  Result := False;
 end;
 
 (* --- pretty printer with canonical variable names --- *)
@@ -662,6 +716,7 @@ begin
     tkElemVar: Result := ElemName(t^.VarId);
     tkQuot: Result := '( ' + StackStr(t^.QEff^.Inp) + '-- ' + StackStr(t^.QEff^.Outp) + ')';
     tkObj: Result := TypeTable[t^.ObjId].Name;
+    tkAddr: Result := '(Addr ' + TermStr(t^.Elem) + ')';
   else
     Result := '?';
   end;
@@ -1024,7 +1079,7 @@ end;
    no implicit coercion. *)
 function ComposeArith(run: PEffect; const u: ShortString; out err: AnsiString): Boolean;
 var
-  t1, t2: PTerm;
+  t1, t2, rt1, rt2: PTerm;
   rest1, rest0: TStackType;
   b1, b2, base, resb: TBaseType;
   v1, v2: Boolean;
@@ -1039,6 +1094,36 @@ begin
     begin err := u + ' compares values of different types: ' + UnifyErr; Exit(False); end;
     run^.Outp := PushElem(rest0, MkBase(btBool));
     Exit(True);
+  end;
+  (* byte-granular address arithmetic: address plus or minus an Int is an
+     address; one address minus another (same element type) is a byte distance.
+     Scaled, element-sized pointer arithmetic is a deferred refinement. *)
+  if (u = '+') or (u = '-') then
+  begin
+    rt1 := Resolve(t1); rt2 := Resolve(t2);
+    if (rt1^.Kind = tkAddr) or (rt2^.Kind = tkAddr) then
+    begin
+      if u = '+' then
+      begin
+        if (rt1^.Kind = tkAddr) and (rt2^.Kind = tkBase) and (rt2^.Base = btInt) then
+        begin run^.Outp := PushElem(rest0, rt1); Exit(True); end;
+        if (rt2^.Kind = tkAddr) and (rt1^.Kind = tkBase) and (rt1^.Base = btInt) then
+        begin run^.Outp := PushElem(rest0, rt2); Exit(True); end;
+        err := '+ on an address needs an address and an Int'; Exit(False);
+      end
+      else
+      begin
+        if (rt1^.Kind = tkAddr) and (rt2^.Kind = tkBase) and (rt2^.Base = btInt) then
+        begin run^.Outp := PushElem(rest0, rt1); Exit(True); end;
+        if (rt1^.Kind = tkAddr) and (rt2^.Kind = tkAddr) then
+        begin
+          if not UnifyTerm(rt1^.Elem, rt2^.Elem) then
+          begin err := '- on addresses of different element types: ' + UnifyErr; Exit(False); end;
+          run^.Outp := PushElem(rest0, MkBase(btInt)); Exit(True);
+        end;
+        err := '- on an address needs Addr Int or two matching addresses'; Exit(False);
+      end;
+    end;
   end;
   if not (NumBase(t1, b1, v1) and NumBase(t2, b2, v2)) then
   begin err := u + ' needs numeric operands'; Exit(False); end;
@@ -1092,7 +1177,7 @@ var
   utok, st: ShortString;
   thenE, elseE, condE, bodyE, qbody, pushE: PEffect;
   top: PTerm; rest: TStackType; qterm: PTerm; qeff: PEffect; Rp: Integer;
-  top2: PTerm; rest2: TStackType; peff: PEffect;
+  top2: PTerm; rest2: TStackType; peff: PEffect; vt: PTerm;
 begin
   stopTok := ''; err := '';
   while i < n do
@@ -1241,6 +1326,61 @@ begin
       if defSig = nil then
       begin err := 'RECURSE requires a stack-effect annotation'; Exit(False); end;
       if not ComposeEffect(run, Instantiate(defSig), err) then Exit(False);
+      Inc(i);
+    end
+    else if utok = 'VARIABLE' then
+    begin
+      Inc(i);
+      if i >= n then begin err := 'VARIABLE missing name'; Exit(False); end;
+      (* the name later pushes its address; a variable holds one cell (Int) *)
+      Rp := FreshRow;
+      AddUserSig(toks[i], NewEffect(Stk(Rp, []), Stk(Rp, [MkAddr(MkBase(btInt))])));
+      Inc(i);
+    end
+    else if utok = 'BUFFER:' then
+    begin
+      Inc(i);
+      if i >= n then begin err := 'BUFFER: missing name'; Exit(False); end;
+      EnsureTop(run^.Outp, top, rest);          (* consumes a byte count ( Int -- ) *)
+      if not UnifyTerm(top, MkBase(btInt)) then
+      begin err := 'BUFFER: size must be Int: ' + UnifyErr; Exit(False); end;
+      run^.Outp := rest;
+      Rp := FreshRow;
+      AddUserSig(toks[i], NewEffect(Stk(Rp, []), Stk(Rp, [MkAddr(MkBase(btInt))])));
+      Inc(i);
+    end
+    else if utok = 'CONSTANT' then
+    begin
+      Inc(i);
+      if i >= n then begin err := 'CONSTANT missing name'; Exit(False); end;
+      EnsureTop(run^.Outp, top, rest);          (* the value gives the type *)
+      Rp := FreshRow;
+      AddUserSig(toks[i], NewEffect(Stk(Rp, []), Stk(Rp, [ApplyTerm(top)])));
+      run^.Outp := rest;
+      Inc(i);
+    end
+    else if utok = 'VALUE' then
+    begin
+      Inc(i);
+      if i >= n then begin err := 'VALUE missing name'; Exit(False); end;
+      EnsureTop(run^.Outp, top, rest);
+      vt := ApplyTerm(top);
+      AddValueName(toks[i], vt);                (* TO may store this type *)
+      Rp := FreshRow;
+      AddUserSig(toks[i], NewEffect(Stk(Rp, []), Stk(Rp, [vt])));
+      run^.Outp := rest;
+      Inc(i);
+    end
+    else if utok = 'TO' then
+    begin
+      Inc(i);
+      if i >= n then begin err := 'TO missing name'; Exit(False); end;
+      if not FindValueName(toks[i], vt) then
+      begin err := 'TO: ' + toks[i] + ' is not a VALUE'; Exit(False); end;
+      EnsureTop(run^.Outp, top, rest);
+      if not UnifyTerm(top, vt) then
+      begin err := 'TO ' + toks[i] + ' type mismatch: ' + UnifyErr; Exit(False); end;
+      run^.Outp := rest;
       Inc(i);
     end
     else if FindType(toks[i]) >= 0 then
@@ -1509,6 +1649,7 @@ begin
   ResetTypes;
   BuildTemplates;
   SetLength(UserSigs, 0);
+  SetLength(ValueNames, 0);
   EffStr := ''; ErrMsg := ''; UnifyErr := '';
   SplitTokens(Src, toks, n);
 

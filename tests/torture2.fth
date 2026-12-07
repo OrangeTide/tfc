@@ -61,5 +61,20 @@
 5 >REAL 5.0 = T?
 2.9 >INT 2 = T?
 
+\ memory and defining words
+VARIABLE V
+42 V ! V @ 42 = T?
+5 V +! V @ 47 = T?
+3 CELLS 12 = T?
+100 CONSTANT HUNDRED
+HUNDRED 100 = T?
+"tag" CONSTANT LABEL
+LABEL STRLEN 3 = T?
+0 VALUE CT
+5 TO CT
+CT 5 = T?
+CT 1 + TO CT
+CT 6 = T?
+
 CR
 "V2-SMOKE-DONE" . CR

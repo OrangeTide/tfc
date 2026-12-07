@@ -245,6 +245,30 @@ begin
   Bad('tc-ord-str', '"a" "b" <');    (* ordering needs numbers *)
   Bad('tc-concat-int','1 2 CONCAT'); (* CONCAT needs strings *)
 
+  (* --- memory and defining words --- *)
+
+  Ok('mem-var',    'VARIABLE V  V',        '( R -- R (Addr Int) )');
+  Ok('mem-fetch',  'VARIABLE V  V @',      '( R -- R Int )');
+  Ok('mem-store',  'VARIABLE V  42 V !',   '( R -- R )');
+  Ok('mem-roundtrip','VARIABLE V  7 V !  V @', '( R -- R Int )');
+  Ok('mem-plusstore','VARIABLE V  1 V +!','( R -- R )');
+  Ok('mem-cells',  '3 CELLS',              '( R -- R Int )');
+  Ok('mem-celladd','VARIABLE V  V 1 CELLS +', '( R -- R (Addr Int) )');
+  Ok('mem-cellplus','VARIABLE V  V CELL+', '( R -- R (Addr Int) )');
+  Ok('mem-diff',   'VARIABLE V  V V -',    '( R -- R Int )');
+  Ok('mem-buffer', '16 BUFFER: B  B',      '( R -- R (Addr Int) )');
+  Ok('mem-const',  '42 CONSTANT ANSWER  ANSWER', '( R -- R Int )');
+  Ok('mem-const-str','"hi" CONSTANT G  G STRLEN', '( R -- R Int )');
+  Ok('mem-value',  '0 VALUE CT  5 TO CT  CT', '( R -- R Int )');
+  Ok('mem-value-use','0 VALUE CT  CT 1 + TO CT', '( R -- R )');
+
+  (* negatives *)
+  Bad('mem-store-clash','VARIABLE V  "x" V !');  (* store String into Addr Int *)
+  Bad('mem-fetch-int',  '5 @');                  (* @ needs an address *)
+  Bad('mem-to-clash',   '0 VALUE CT  "x" TO CT');(* TO type mismatch *)
+  Bad('mem-to-notvalue','VARIABLE V  5 TO V');   (* V is not a VALUE *)
+  Bad('mem-const-noname','42 CONSTANT');         (* missing name *)
+
   WriteLn;
   if Failures = 0 then
   begin

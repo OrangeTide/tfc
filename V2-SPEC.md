@@ -726,9 +726,20 @@ Progress:
   core, so they are unreachable in v2 source. Deferred runtime-representation
   refinements: collapsing `ftDouble` and adding a runtime `ftBool` (booleans are
   type-checked as a distinct type but erased to integer flags at runtime), typed
-  return-stack transfer (`>R`/`R>`/`R@` are not in the typed core yet), and
-  growing the typed core to cover memory and defining words (`VARIABLE`,
-  `CONSTANT`, `@`, `!`, `CREATE`, and so on), which the gate currently rejects.
-  Known limitations: the accepted-source context is re-checked in full on each
-  unit (quadratic over a long session), and a runtime error after a unit
-  type-checks can desync the checker's stack model from the engine's.
+  return-stack transfer (`>R`/`R>`/`R@` are not in the typed core yet), and the
+  `CREATE`/`DOES>` defining family. Known limitations: the accepted-source
+  context is re-checked in full on each unit (quadratic over a long session), and
+  a runtime error after a unit type-checks can desync the checker's stack model
+  from the engine's.
+- **Memory and defining words added to the typed core.** A parametric `Addr a`
+  term joins the type language, unified by its element type. Typed dereference
+  `@ ( (Addr a) -- a )` and `! ( a (Addr a) -- )`, plus `+!` `C@` `C!` `F@` `F!`
+  `CELLS` `CELL+`. The defining words are handled in the composer: `VARIABLE` and
+  `BUFFER:` create a name of type `( -- (Addr Int) )`, `CONSTANT` and `VALUE`
+  take the type of the value they are given, and `TO` checks its value against
+  the `VALUE`'s type. Address arithmetic is byte-granular to match the runtime:
+  an address plus or minus an `Int` is an address, and one address minus another
+  (of the same element type) is an `Int`. The spec's scaled, element-sized
+  pointer arithmetic (folding `* sizeof a` into the code) stays deferred, because
+  it needs code generation the v1-forked runtime does not do. Covered by new
+  `tctest` cases and exercised through the gate in `tests/torture2.fth`.
