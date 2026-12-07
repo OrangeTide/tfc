@@ -140,6 +140,33 @@ begin
   (* EXECUTE on a non-quotation is rejected *)
   Bad('exec-nonquot','5 EXECUTE');
 
+  (* --- step 5: numeric overloading and conversions --- *)
+
+  (* integer arithmetic still defaults to Int, both bare and with literals *)
+  Ok('ov-add',      '+',         '( R Int Int -- R Int )');
+  Ok('ov-int-add',  '2 3 +',     '( R -- R Int )');
+  Ok('ov-cmp',      '<',         '( R Int Int -- R Bool )');
+  (* real literals are recognized and drive the overload to Real *)
+  Ok('real-lit',    '2.5',       '( R -- R Real )');
+  Ok('real-add',    '2.0 3.0 +', '( R -- R Real )');
+  Ok('real-mul',    '1.5 DUP *', '( R -- R Real )');
+  Ok('real-cmp',    '2.0 3.0 <', '( R -- R Bool )');
+  (* a free operand takes the type of its partner *)
+  Ok('one-real',    '2.0 +',     '( R Real -- R Real )');
+  Ok('one-int',     '2 +',       '( R Int -- R Int )');
+  (* conversions *)
+  Ok('to-real',     '5 >REAL',   '( R -- R Real )');
+  Ok('to-int',      '2.0 >INT',  '( R -- R Int )');
+  Ok('to-str',      '5 >STR',    '( R -- R String )');
+  Ok('round-trip',  '5 >REAL >INT', '( R -- R Int )');
+  (* an annotated Real definition infers a Real multiply from the input type *)
+  Ok('real-def',    ': RSQ ( Real -- Real ) DUP * ;  2.0 RSQ', '( R -- R Real )');
+  Ok('int-def',     ': ISQ ( Int -- Int ) DUP * ;  3 ISQ', '( R -- R Int )');
+  (* mixing Int and Real without an explicit conversion is rejected *)
+  Bad('mix-add',    '2 3.0 +');
+  Bad('mix-def',    ': BAD ( Real -- Int ) 1 + ;');   (* Real arg + Int literal: mixed *)
+  Bad('to-int-bad', '5 >INT');                        (* >INT wants a Real *)
+
   WriteLn;
   if Failures = 0 then
   begin

@@ -648,3 +648,17 @@ Progress:
   was itself a quotation). Nested quotation types inside a `( -- )` annotation
   are not parsed yet; higher-order words rely on inference meanwhile. Covered by
   new `tctest` cases.
+- **Step 5 done.** Numeric overloading and conversions. `+ - * / MOD` and the
+  comparisons `= < > <= >= <>` are no longer monomorphic table entries; a single
+  `ComposeArith` special form resolves each instance from the two operand types
+  on top of the stack. Two `Int`s give `Int`, two `Real`s give `Real`, a free
+  variable takes its partner's type, two free variables default to `Int`, and a
+  mix of `Int` and `Real` is a located error (no implicit coercion). A
+  comparison yields `Bool`. Real literals (a decimal point or exponent) are
+  recognized and push `Real`. Conversions `>REAL ( Int -- Real )`,
+  `>INT ( Real -- Int )`, and `>STR ( a -- String )` are added. Annotated
+  definitions now seed the body's running stack from the annotation's declared
+  input, so an overloaded operator inside the body resolves against the declared
+  type (for example `: RSQ ( Real -- Real ) DUP * ;` is a Real multiply). The
+  body-matches-annotation check then only unifies the output. Covered by new
+  `tctest` cases, positive and negative. Still standalone.

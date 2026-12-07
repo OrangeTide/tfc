@@ -512,16 +512,13 @@ begin
   AddSig('2DUP', TEff(Stk(R, [ea, eb]), Stk(R, [ea, eb, ea, eb])));
   AddSig('2DROP',TEff(Stk(R, [ea, eb]), Stk(R, [])));
 
-  (* Arithmetic and comparison are monomorphic over Int here; overloading and
-     Real are step 5. Comparisons produce Bool. *)
-  AddSig('+',  TEff(Stk(R, [TBase(btInt), TBase(btInt)]), Stk(R, [TBase(btInt)])));
-  AddSig('-',  TEff(Stk(R, [TBase(btInt), TBase(btInt)]), Stk(R, [TBase(btInt)])));
-  AddSig('*',  TEff(Stk(R, [TBase(btInt), TBase(btInt)]), Stk(R, [TBase(btInt)])));
-  AddSig('/',  TEff(Stk(R, [TBase(btInt), TBase(btInt)]), Stk(R, [TBase(btInt)])));
-  AddSig('MOD',TEff(Stk(R, [TBase(btInt), TBase(btInt)]), Stk(R, [TBase(btInt)])));
-  AddSig('=',  TEff(Stk(R, [TBase(btInt), TBase(btInt)]), Stk(R, [TBase(btBool)])));
-  AddSig('<',  TEff(Stk(R, [TBase(btInt), TBase(btInt)]), Stk(R, [TBase(btBool)])));
-  AddSig('>',  TEff(Stk(R, [TBase(btInt), TBase(btInt)]), Stk(R, [TBase(btBool)])));
+  (* Arithmetic (+ - * / MOD) and comparison (= < > <= >= <>) are overloaded and
+     resolved from operand types by ComposeArith, not table entries. *)
+
+  (* Explicit, directional numeric and string conversions. *)
+  AddSig('>REAL', TEff(Stk(R, [TBase(btInt)]), Stk(R, [TBase(btReal)])));
+  AddSig('>INT',  TEff(Stk(R, [TBase(btReal)]), Stk(R, [TBase(btInt)])));
+  AddSig('>STR',  TEff(Stk(R, [ea]), Stk(R, [TBase(btString)])));
 
   (* Loop index words, each pushing an Int. They are meaningful only inside a
      DO/LOOP; scoping them to the loop is a later refinement. *)
@@ -654,6 +651,46 @@ begin
   Result := NewEffect(Stk(R, []), Stk(R, [MkBase(btInt)]));
 end;
 
+(* A real literal has digits with a decimal point or an exponent, e.g. 2.0,
+   -3.5, 1e9, .5. A bare integer is handled by IsIntLiteral, not here. *)
+function IsRealLiteral(const tok: ShortString): Boolean;
+var i: Integer; seenDigit, seenDot, seenExp: Boolean;
+begin
+  if tok = '' then Exit(False);
+  i := 1;
+  if (tok[1] = '-') or (tok[1] = '+') then
+  begin
+    if Length(tok) = 1 then Exit(False);
+    i := 2;
+  end;
+  seenDigit := False; seenDot := False; seenExp := False;
+  while i <= Length(tok) do
+  begin
+    if tok[i] in ['0'..'9'] then seenDigit := True
+    else if tok[i] = '.' then
+    begin
+      if seenDot or seenExp then Exit(False);
+      seenDot := True;
+    end
+    else if (tok[i] = 'e') or (tok[i] = 'E') then
+    begin
+      if seenExp or not seenDigit then Exit(False);
+      seenExp := True;
+      if (i < Length(tok)) and ((tok[i+1] = '-') or (tok[i+1] = '+')) then Inc(i);
+    end
+    else Exit(False);
+    Inc(i);
+  end;
+  Result := seenDigit and (seenDot or seenExp);
+end;
+
+function RealLiteralSig: PEffect;
+var R: Integer;
+begin
+  R := FreshRow;
+  Result := NewEffect(Stk(R, []), Stk(R, [MkBase(btReal)]));
+end;
+
 procedure SplitTokens(const Src: AnsiString; out toks: array of ShortString;
   out n: Integer);
 var i: Integer; cur: ShortString;
@@ -699,6 +736,7 @@ var sig: PEffect;
 begin
   err := '';
   if IsIntLiteral(tok) then begin inst := IntLiteralSig; Exit(True); end;
+  if IsRealLiteral(tok) then begin inst := RealLiteralSig; Exit(True); end;
   if (defName <> '') and (UpperCase(tok) = UpperCase(defName)) then
   begin
     if defSig = nil then
@@ -758,6 +796,45 @@ begin
   Result := False;
 end;
 
+function PushElem(const s: TStackType; t: PTerm): TStackType;
+var i: Integer;
+begin
+  Result.Row := s.Row;
+  SetLength(Result.Elems, Length(s.Elems) + 1);
+  for i := 0 to High(s.Elems) do Result.Elems[i] := s.Elems[i];
+  Result.Elems[High(Result.Elems)] := t;
+end;
+
+function IsArithOp(const u: ShortString): Boolean;
+begin
+  Result := (u = '+') or (u = '-') or (u = '*') or (u = '/') or (u = 'MOD');
+end;
+
+function IsCmpOp(const u: ShortString): Boolean;
+begin
+  Result := (u = '=') or (u = '<') or (u = '>') or
+            (u = '<=') or (u = '>=') or (u = '<>');
+end;
+
+(* Is t a number (Int or Real), a free variable, or neither? *)
+function NumBase(t: PTerm; out b: TBaseType; out isVar: Boolean): Boolean;
+begin
+  t := Resolve(t);
+  isVar := False;
+  if t^.Kind = tkBase then
+  begin
+    b := t^.Base;
+    Result := (b = btInt) or (b = btReal);
+  end
+  else if t^.Kind = tkElemVar then
+  begin
+    isVar := True;
+    Result := True;
+  end
+  else
+    Result := False;
+end;
+
 (* Return the top element of a stack and the stack below it. If the stack has no
    explicit top (just a row variable), the row is grown by one fresh element so
    a word like EXECUTE can still name the top that an argument supplies. *)
@@ -780,6 +857,35 @@ begin
     SetLength(rest.Elems, Length(ns.Elems) - 1);
     for i := 0 to Length(ns.Elems) - 2 do rest.Elems[i] := ns.Elems[i];
   end;
+end;
+
+(* Overloaded arithmetic and comparison: resolve the instance from the two
+   operand types on top of the stack. Two Ints give Int (Bool for a comparison),
+   two Reals give Real (Bool), a free variable takes the other operand's type,
+   two free variables default to Int, and a mix of Int and Real is an error with
+   no implicit coercion. *)
+function ComposeArith(run: PEffect; const u: ShortString; out err: AnsiString): Boolean;
+var
+  t1, t2: PTerm;
+  rest1, rest0: TStackType;
+  b1, b2, base, resb: TBaseType;
+  v1, v2: Boolean;
+begin
+  err := '';
+  EnsureTop(run^.Outp, t2, rest1);
+  EnsureTop(rest1, t1, rest0);
+  if not (NumBase(t1, b1, v1) and NumBase(t2, b2, v2)) then
+  begin err := u + ' needs numeric operands'; Exit(False); end;
+  if v1 and v2 then base := btInt
+  else if v1 then base := b2
+  else if v2 then base := b1
+  else if b1 = b2 then base := b1
+  else begin err := u + ' mixes Int and Real (convert explicitly)'; Exit(False); end;
+  if not UnifyTerm(t1, MkBase(base)) then begin err := UnifyErr; Exit(False); end;
+  if not UnifyTerm(t2, MkBase(base)) then begin err := UnifyErr; Exit(False); end;
+  if IsCmpOp(u) then resb := btBool else resb := base;
+  run^.Outp := PushElem(rest0, MkBase(resb));
+  Result := True;
 end;
 
 (* Compose a sequence of tokens into run, handling literals, words, and the
@@ -901,6 +1007,11 @@ begin
       begin err := 'EXECUTE quotation input does not match the stack: ' + UnifyErr; Exit(False); end;
       run^.Outp := qeff^.Outp;
     end
+    else if IsArithOp(utok) or IsCmpOp(utok) then
+    begin
+      if not ComposeArith(run, utok, err) then Exit(False);
+      Inc(i);
+    end
     else
     begin
       if not StepWord(toks[i], defName, defSig, run, err) then Exit(False);
@@ -989,7 +1100,19 @@ begin
   if annSig <> nil then
     AddUserSig(name, annSig);    (* provisional, so the body may recurse *)
 
-  body := IdentityEffect;
+  (* Seed the body from the annotation's declared input when present, so the
+     running stack already carries the annotated operand types. This lets
+     overloaded arithmetic resolve against the declared type (for example a
+     Real argument makes DUP * a Real multiply) instead of defaulting to Int. *)
+  annInst := nil;
+  if annSig <> nil then
+  begin
+    annInst := Instantiate(annSig);
+    body := NewEffect(annInst^.Inp, Stk(annInst^.Inp.Row, annInst^.Inp.Elems));
+  end
+  else
+    body := IdentityEffect;
+
   if not ComposeSeq(body, name, annSig, toks, n, i, [';'], st, err) then
   begin
     err := 'in definition ' + name + ': ' + err;
@@ -1000,8 +1123,9 @@ begin
 
   if annSig <> nil then
   begin
-    annInst := Instantiate(annSig);
-    if not (UnifyStack(body^.Inp, annInst^.Inp) and UnifyStack(body^.Outp, annInst^.Outp)) then
+    (* body^.Inp is the annotation input by construction; only the output of the
+       composed body must still match the annotation's declared output. *)
+    if not UnifyStack(body^.Outp, annInst^.Outp) then
     begin
       err := 'definition ' + name + ' body does not match its annotation: ' + UnifyErr;
       Exit(False);
