@@ -356,10 +356,12 @@ Adapted:
   depends on a runtime value. v2 keeps them only with a compile-time constant
   index, or drops them in favor of fixed shuffles.
 - `CATCH` and `THROW` change the stack shape by success or failure and do not
-  have a single effect. v2 reformulates error handling as a typed construct: a
-  protected quotation and a handler quotation with a matching output effect, so
-  both outcomes leave the same stack type. The bare v1 `THROW` and `CATCH` are
-  not carried over unchanged.
+  have a single effect. v2 reformulates error handling as a typed construct:
+  `RECOVER ( R (R -- S) (R -- S) -- S )` takes a protected quotation and a
+  handler quotation (handler on top) that must share one effect, so success and
+  failure leave the same stack type. The bare v1 `THROW` and `CATCH` are not
+  carried over unchanged. The handler takes no error value in this first cut; an
+  error-code variant `( R (R -- S) (R Int -- S) -- S )` is a deferred refinement.
 - Numeric literals outside 32 bits are just `Int`; there is no separate Double
   path.
 - `.` and `.S` print and consume in typed form; a generic stack dump over
@@ -696,3 +698,13 @@ Progress:
   methods through their own selector. The runtime half (the value-cell object
   store) is forked from v1 at integration (step 0), not in this unit. Covered by
   new `tctest` cases, positive and negative. Still standalone.
+- **Step 7 done (standalone layer).** Typed error handling via `RECOVER`, a
+  special form with effect `( R (R -- S) (R -- S) -- S )`. The handler quotation
+  is on top and the protected quotation below it; the two are unified to one
+  effect, the common input is matched against the rest of the stack, and the
+  result is the shared output, so both the success and failure paths leave the
+  same stack type. Decisions taken here, not pinned in the prose: the keyword is
+  `RECOVER`, and the handler receives no error value in this cut (an error-code
+  variant `( R (R -- S) (R Int -- S) -- S )` is deferred). The v1 `CATCH`/`THROW`
+  are not carried over. Covered by new `tctest` cases, positive and negative.
+  Still standalone.

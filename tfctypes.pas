@@ -1029,6 +1029,7 @@ var
   utok, st: ShortString;
   thenE, elseE, condE, bodyE, qbody, pushE: PEffect;
   top: PTerm; rest: TStackType; qterm: PTerm; qeff: PEffect; Rp: Integer;
+  top2: PTerm; rest2: TStackType; peff: PEffect;
 begin
   stopTok := ''; err := '';
   while i < n do
@@ -1135,6 +1136,27 @@ begin
       if not UnifyStack(rest, qeff^.Inp) then
       begin err := 'EXECUTE quotation input does not match the stack: ' + UnifyErr; Exit(False); end;
       run^.Outp := qeff^.Outp;
+    end
+    else if utok = 'RECOVER' then
+    begin
+      Inc(i);
+      (* ( R (R -- S) (R -- S) -- S ): a protected quotation with a handler
+         quotation of the same effect, so success and failure leave the same
+         stack type. The handler takes no error value yet (a deferred
+         refinement). The top is the handler, the protected quotation below. *)
+      EnsureTop(run^.Outp, top, rest);
+      qeff := NewEffect(Stk(FreshRow, []), Stk(FreshRow, []));
+      if not UnifyTerm(top, MkQuot(qeff)) then
+      begin err := 'RECOVER needs a handler quotation: ' + UnifyErr; Exit(False); end;
+      EnsureTop(rest, top2, rest2);
+      peff := NewEffect(Stk(FreshRow, []), Stk(FreshRow, []));
+      if not UnifyTerm(top2, MkQuot(peff)) then
+      begin err := 'RECOVER needs a protected quotation: ' + UnifyErr; Exit(False); end;
+      if not UnifyEffect(peff, qeff) then
+      begin err := 'RECOVER arms have different effects: ' + UnifyErr; Exit(False); end;
+      if not UnifyStack(rest2, peff^.Inp) then
+      begin err := 'RECOVER quotation input does not match the stack: ' + UnifyErr; Exit(False); end;
+      run^.Outp := peff^.Outp;
     end
     else if IsArithOp(utok) or IsCmpOp(utok) then
     begin

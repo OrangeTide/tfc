@@ -211,6 +211,17 @@ begin
   Bad('obj-redef',   'OBJECT POINT Int FIELD .X END-OBJECT  OBJECT POINT Int FIELD .Y END-OBJECT');
   Bad('obj-barenew', 'OBJECT POINT Int FIELD .X END-OBJECT  POINT DUP');
 
+  (* --- step 7: typed error handling (RECOVER) --- *)
+
+  (* protected and handler share one effect; both leave an Int *)
+  Ok('rec-ok',      '5 [: 2 + ;] [: DROP 0 ;] RECOVER', '( R -- R Int )');
+  (* the common input is inferred from the shared quotation effect *)
+  Ok('rec-infer',   '[: 2 + ;] [: DROP 0 ;] RECOVER',   '( R Int -- R Int )');
+  (* arms with different outputs are rejected (Int vs Bool) *)
+  Bad('rec-clash',  '5 [: 2 + ;] [: DROP 1 2 < ;] RECOVER');
+  (* the protected position must be a quotation, not a value *)
+  Bad('rec-nonquot','5 6 [: 2 + ;] RECOVER');
+
   WriteLn;
   if Failures = 0 then
   begin
