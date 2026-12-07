@@ -91,6 +91,48 @@ if ! echo "$DEF" | grep -q 'DEFER-SURVIVED'; then
   STATUS=1
 fi
 
+# Round-trip test: save a binary image of a spread of definitions, then reload
+# it in a fresh interpreter and confirm every value survived.
+rm -f "$DIR/image.tfi"
+"$TFC" < "$DIR/image-save.fth" > /dev/null 2>&1
+IMG=$("$TFC" < "$DIR/image-load.fth")
+rm -f "$DIR/image.tfi"
+if echo "$IMG" | grep -q 'ERROR:'; then
+  echo "CHECK FAILED: image round trip reported an error" >&2
+  STATUS=1
+fi
+if echo "$IMG" | grep -q 'IMAGE-BAD'; then
+  echo "CHECK FAILED: a reloaded image value did not match" >&2
+  STATUS=1
+fi
+if ! echo "$IMG" | grep -q 'IMAGE-OK'; then
+  echo "CHECK FAILED: image round trip did not complete" >&2
+  STATUS=1
+fi
+
+# Negative test: SAVE-IMAGE must refuse a construct it cannot image (a
+# quotation) and write no file, and the interpreter must recover.
+rm -f "$DIR/refuse.tfi"
+REF=$("$TFC" <<'IMGEOF'
+: Q [: 1 + ;] EXECUTE ;
+SAVE-IMAGE tests/refuse.tfi
+"REFUSE-SURVIVED" .
+IMGEOF
+)
+if ! echo "$REF" | grep -q 'not yet imageable'; then
+  echo "CHECK FAILED: SAVE-IMAGE did not refuse a quotation" >&2
+  STATUS=1
+fi
+if ! echo "$REF" | grep -q 'REFUSE-SURVIVED'; then
+  echo "CHECK FAILED: interpreter did not recover after a refused image" >&2
+  STATUS=1
+fi
+if [ -f "$DIR/refuse.tfi" ]; then
+  echo "CHECK FAILED: a refused SAVE-IMAGE still wrote a file" >&2
+  STATUS=1
+  rm -f "$DIR/refuse.tfi"
+fi
+
 if [ "$STATUS" -eq 0 ]; then
   echo "CHECK PASSED"
 fi

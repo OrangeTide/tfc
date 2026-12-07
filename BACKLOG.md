@@ -313,25 +313,43 @@ ShortString limit, same as the prelude).
 
 ### 2. True binary image (SAVE-IMAGE / LOAD-IMAGE)
 
-Persist full live state (the host dictionary, byte heap, and object store) to a
-binary file and restore it, the way Pygmy Forth `SAVE` or a Smalltalk image
-work. Reload reconstructs on top of the freshly booted base, so only the user
-delta is serialized.
+**Done (core cut).** `SAVE-IMAGE ( "filename" | str -- )` serializes the user
+delta (every definition added since InitEngine, plus the byte heap that backs
+it) to a binary file, and `LOAD-IMAGE` restores it. The Pascal API is
+`SaveImage` / `LoadImage`. `LOAD-IMAGE` first calls `ResetEngine`, then rebuilds
+the saved definitions on the pristine base, so an image loads into a freshly
+booted engine of the same build.
 
-- Already portable: `ftDataAddr` and `ftObject` are integer offsets, not
-  pointers, so the heap and object store dump and restore verbatim.
-- Hard part A: a word's `Code` and its compiled body hold raw Pascal pointers
-  (`ftCodeAddr`), stable only within one binary. Re-resolve primitives by name
-  at load and relocate inter-word pointers. Version-lock with a build
-  fingerprint and reject a mismatched image.
-- Hard part B: the threaded code is not self-describing. A per-primitive
-  operand-shape table is needed for the inline-operand ops (`OpLit`, `OpBranch`,
-  `Op0Branch`, `OpEnterLocals`, `OpPushLocal`, `OpStoreToValue`, `OpRunImm`,
-  `OpCompWord`, and the CREATE/DOES `DoesCode`), or a walker desyncs and
-  corrupts.
-- The existing `SAVE-TARGET` file image (flat opcodes, no pointers) is the easy
-  cousin and a model for the file layout. The load path reuses goal 1's startup
-  hook.
+The dictionary is full of raw Pascal pointers valid only within one running
+binary, so nothing is dumped verbatim: a word's code is saved by a build-stable
+kind tag, a reference to a base word by name (re-resolved at load against the
+pristine base chain only, so a user word that shadows a base name cannot capture
+the reference), a reference to another user word by index, and a threaded colon
+body cell by cell. Bodies became self-describing by adding a `BodyLen` field to
+`TWord`, set where each body is built; without it a walker cannot find the true
+end (an explicit `EXIT` also compiles the terminator). Inline operands are
+handled per op: `(LIT)` value, `(TO)` value-cell alias (restored by naming the
+owning VALUE or DEFER word), `(BRANCH)`/`(0BRANCH)`/`(LOOP)` body-relative
+target, `(ENTER-LOCALS)`/`(PUSH-LOCAL)` integer, `(RUN-IMM)`/`(COMP-WORD)` word
+reference. A base-dictionary fingerprint build-locks the image; a mismatched,
+truncated, or non-image file is rejected, and the header is validated before any
+reset so a bad file leaves the live engine untouched.
+
+Covered: colon definitions (literals, strings, branches, loops, nested calls,
+locals, RECURSE, POSTPONE), CONSTANT, VALUE, DEFER, VARIABLE, BUFFER:, and plain
+CREATE data; plus the byte heap. The portable `ftDataAddr` values ride along in
+the heap copy.
+
+Refused at save time, cleanly and before any file is written, rather than
+producing a corrupt image: quotations and execution-token literals (an
+`ftCodeAddr` in a `(LIT)` or a value cell), `CREATE ... DOES>` (an interior
+cross-body pointer), the object system (type descriptors, selectors, methods),
+and user vocabularies. These are the follow-on coverage if a true full-state
+image is wanted later. Free-list (`ALLOC`) memory is also outside the image; the
+bump heap is what gets copied.
+
+The existing `SAVE-TARGET` file image (flat opcodes, no pointers) was the model
+for the file layout.
 
 ### 3. Embeddable engine unit and API
 
@@ -389,7 +407,13 @@ one (the real and string pops convert, the int pop narrows a double cell).
 inspect and drain the stack. Verified by the suite and a demo (call a built-in
 and a user word by name, round-trip integers, reals, and a string).
 
+**Increment 6 done (image API).** `SaveImage` and `LoadImage` are exposed on the
+unit (goal 2 above), so a host can snapshot and restore a session's user state,
+not only run it. `LoadImage` resets the engine and rebuilds on the pristine base.
+
 Remaining work:
-- `SaveImage` / `LoadImage` once goal 2 lands.
+- Extend image coverage to the currently refused constructs (quotations and xt
+  literals, DOES>, the object system, user vocabularies) if a full live-state
+  image is wanted.
 - `LoadUserLib` and `ProcessLine` (goal 1) are the seed of a future `LoadSource`
   and `Eval`.

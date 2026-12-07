@@ -6,3 +6,4 @@
 tests/*.tmp
 tests/*.blk
 tests/*.tgt
+tests/*.tfi

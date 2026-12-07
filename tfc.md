@@ -139,6 +139,38 @@ begin
 end.
 ```
 
+### Saving a session image
+
+`SAVE-IMAGE` writes the current session (every word you have defined since
+startup, plus the byte heap they use) to a binary file, and `LOAD-IMAGE` reads
+one back. `LOAD-IMAGE` starts from a clean engine, so loading an image is like
+restarting tfc with those definitions already present.
+
+```
+: SQUARE DUP * ;
+42 CONSTANT ANSWER
+SAVE-IMAGE work.tfi        \ or:  "work.tfi" SAVE-IMAGE
+
+\ later, in a fresh tfc:
+LOAD-IMAGE work.tfi
+7 SQUARE .                 \ 49
+```
+
+An image is tied to the exact tfc build that wrote it (a fingerprint of the
+base dictionary is stored and checked), so an image from a different build, or
+a file that is not a tfc image, is rejected. The header is checked before
+anything is loaded, so a bad file leaves your current session untouched.
+
+The image covers colon definitions, `CONSTANT`, `VALUE`, `DEFER`, `VARIABLE`,
+`BUFFER:`, and plain `CREATE` data. It does not yet cover quotations and
+execution-token literals, `CREATE ... DOES>` words, the object system, or user
+vocabularies. `SAVE-IMAGE` detects any of these up front and stops with a
+message naming the word, without writing a partial file, so an image is always
+complete or absent, never half-faithful.
+
+A host gets the same two operations as the `SaveImage` and `LoadImage`
+procedures on the unit.
+
 ## Values and types
 
 Every stack item is a tagged value. The types are:

@@ -53,6 +53,20 @@ procedure ResetEngine;
    reuse without another InitEngine. *)
 procedure ShutdownEngine;
 
+(* Save the user delta (every definition added since InitEngine, plus the byte
+   heap they use) to a binary image file, and restore it. LoadImage first resets
+   the engine, then rebuilds the saved definitions on top of the pristine base,
+   so an image loads into a freshly booted engine of the same build. The image
+   is build-locked by a fingerprint of the base dictionary; a mismatched or
+   corrupt file is rejected. SaveImage covers colon definitions, CONSTANT,
+   VALUE, DEFER, VARIABLE, BUFFER:, and plain CREATE data; it raises (writing
+   no file) on a construct it cannot yet serialize faithfully, rather than
+   producing a corrupt image. Not yet covered and refused at save time:
+   quotations and execution-token literals, CREATE ... DOES>, the object system,
+   and user vocabularies. *)
+procedure SaveImage(const FileName: String);
+procedure LoadImage(const FileName: String);
+
 type
   (* A host assigns this to capture everything the engine prints. It receives
      each chunk of output text as the engine emits it. When nil (the default),
@@ -169,6 +183,8 @@ type
     Param: Pointer;       (* Pointer to compiled array of PWord (for colon words) *)
     IsImmediate: Boolean;
     IsTargetMacro: Boolean; (* runs during target compilation to emit target code *)
+    BodyLen: Integer;     (* cells in the colon/quotation body at Param, 0 otherwise;
+                             the body is self-describing for the image serializer *)
   end;
 
   PWordList = ^TWordList;
@@ -484,6 +500,18 @@ var
   pExitLocals: PWord = nil;  (* discard the current locals frame *)
   pPushLocal: PWord = nil;   (* push the value of local #i *)
 
+  (* Baseline captured at the end of InitEngine: the pristine dictionary head,
+     the heap and target high-water marks, and the lengths of the growable
+     registries. ResetEngine rewinds to these to drop everything a user defined
+     afterward, and the image serializer uses them to find the user delta. *)
+  BaseForthHead: PWord = nil;
+  BaseHeapPtr: Integer = 0;
+  BaseHeapSymbols: PHeapSymbol = nil;
+  BaseObjTypesLen: Integer = 0;
+  BaseSelectorsLen: Integer = 0;
+  BaseTargetHead: PTargetWord = nil;
+  BaseTargetHeapPtr: Integer = 0;
+
   (* Names of the locals declared in the word currently being compiled. *)
   CompLocalNames: array[0..63] of ShortString;
   CompLocalCount: Integer = 0;
@@ -640,6 +668,7 @@ begin
   w^.Param := nil;
   w^.IsImmediate := IsImm;
   w^.IsTargetMacro := False;
+  w^.BodyLen := 0;
   w^.Prev := CurrentWordList^.Head;
   CurrentWordList^.Head := w;
   Result := w;
@@ -2069,6 +2098,7 @@ begin
     NewW^.Param := CodeArray;
     NewW^.IsImmediate := False;
     NewW^.IsTargetMacro := False;
+    NewW^.BodyLen := CompilePtr;
     NewW^.Prev := nil;
     RegisterMethod(CompMethodType, CompMethodSel, NewW);
     CompilingMethod := False;
@@ -2078,6 +2108,7 @@ begin
     (* RECURSE already created and referenced this word; finish and link it. *)
     pCurrentDef^.Name := UpperCase(CompilingWordName);
     pCurrentDef^.Param := CodeArray;
+    pCurrentDef^.BodyLen := CompilePtr;
     pCurrentDef^.Prev := CurrentWordList^.Head;
     CurrentWordList^.Head := pCurrentDef;
     pCurrentDef := nil;
@@ -2086,6 +2117,7 @@ begin
   begin
     NewW := AddWord(CompilingWordName, @OpDoCol);
     NewW^.Param := CodeArray;
+    NewW^.BodyLen := CompilePtr;
   end;
 
   State := 0;
@@ -2106,6 +2138,7 @@ begin
     pCurrentDef^.Param := nil;
     pCurrentDef^.IsImmediate := False;
     pCurrentDef^.IsTargetMacro := False;
+    pCurrentDef^.BodyLen := 0;
     pCurrentDef^.Prev := nil;
   end;
   CompileBuffer[CompilePtr] := pCurrentDef; Inc(CompilePtr);
@@ -2148,6 +2181,7 @@ begin
   w^.Param := CodeArray;
   w^.IsImmediate := False;
   w^.IsTargetMacro := False;
+  w^.BodyLen := len;
   w^.Prev := nil;
   Result := w;
 end;
@@ -5093,6 +5127,659 @@ end;
 
 (* --- Dictionary Initialization --- *)
 
+(* ===================================================================
+   Binary image: SAVE-IMAGE / LOAD-IMAGE (distribution goal 2)
+
+   Serialize the user delta (everything added after InitEngine's baseline) of
+   the host dictionary, plus the byte heap that backs it, to a binary file, and
+   restore it onto a freshly reset engine of the same build. The dictionary is
+   full of raw Pascal pointers that are valid only within one running binary, so
+   nothing is dumped verbatim: a word's code is saved by a build-stable tag, a
+   reference to a base word by name, a reference to another user word by index,
+   and a threaded body cell by cell. A base-dictionary fingerprint build-locks
+   the image. Anything not yet serializable (quotations and xt literals,
+   CREATE ... DOES>, the object system, user vocabularies) is detected up front
+   and refused, so SAVE-IMAGE never writes a half-faithful file.
+   =================================================================== *)
+
+const
+  IMAGE_MAGIC   = $49434654;  (* 'TFCI' *)
+  IMAGE_VERSION = 1;
+  (* Word kinds in the image. *)
+  WK_COLON  = 0;
+  WK_CONST  = 1;
+  WK_VALUE  = 2;
+  WK_DEFER  = 3;
+  WK_VAR    = 4;   (* VARIABLE / BUFFER: *)
+  WK_CREATE = 5;   (* plain CREATE, no DOES> *)
+  (* Body cell tags. *)
+  CK_WORDREF = 0;  (* a word pointer: a call, a pseudo-op, or a RUN/COMP operand *)
+  CK_LITVAL  = 1;  (* a (LIT) value operand *)
+  CK_TOCELL  = 2;  (* a (TO) operand: aliases a VALUE/DEFER word's value cell *)
+  CK_BRANCH  = 3;  (* a branch/loop target: an index within this body *)
+  CK_INT     = 4;  (* a raw integer operand: locals count or index *)
+  (* Word-reference tags. *)
+  WR_BASE = 0;     (* a base word, by name *)
+  WR_USER = 1;     (* a user-delta word, by index *)
+  WR_NIL  = 2;     (* nil (an unset DEFER) *)
+
+var
+  ImgDelta: array of PWord;     (* save time: user words, oldest first *)
+  ImgWordPtrs: array of PWord;  (* load time: index -> rebuilt word *)
+
+(* --- low-level binary writers and readers (raise on a short I/O) --- *)
+
+procedure WrBytes(var F: File; const Buf; Len: Integer);
+begin
+  BlockWrite(F, Buf, Len);
+end;
+
+procedure RdBytes(var F: File; var Buf; Len: Integer);
+var got: Integer;
+begin
+  BlockRead(F, Buf, Len, got);
+  if got <> Len then raise Exception.Create('Corrupt image: unexpected end of file');
+end;
+
+procedure WrByteF(var F: File; b: Byte); begin WrBytes(F, b, 1); end;
+function RdByteF(var F: File): Byte; begin RdBytes(F, Result, 1); end;
+procedure WrIntF(var F: File; n: Integer); begin WrBytes(F, n, SizeOf(Integer)); end;
+function RdIntF(var F: File): Integer; begin RdBytes(F, Result, SizeOf(Integer)); end;
+procedure WrI64F(var F: File; n: Int64); begin WrBytes(F, n, SizeOf(Int64)); end;
+function RdI64F(var F: File): Int64; begin RdBytes(F, Result, SizeOf(Int64)); end;
+procedure WrDblF(var F: File; x: Double); begin WrBytes(F, x, SizeOf(Double)); end;
+function RdDblF(var F: File): Double; begin RdBytes(F, Result, SizeOf(Double)); end;
+
+procedure WrStrF(var F: File; const s: ShortString);
+var n: Byte;
+begin
+  n := Length(s);
+  WrByteF(F, n);
+  if n > 0 then WrBytes(F, s[1], n);
+end;
+
+function RdStrF(var F: File): ShortString;
+var n: Byte;
+begin
+  n := RdByteF(F);
+  SetLength(Result, n);
+  if n > 0 then RdBytes(F, Result[1], n);
+end;
+
+(* --- a restricted value (no code address, no object handle) --- *)
+
+procedure WrValueF(var F: File; const v: TForthValue);
+begin
+  WrByteF(F, Ord(v.VType));
+  case v.VType of
+    ftInteger:  WrIntF(F, v.IntVal);
+    ftDouble:   WrI64F(F, v.DIntVal);
+    ftReal:     WrDblF(F, v.RealVal);
+    ftString:   if v.StrPtr <> nil then WrStrF(F, v.StrPtr^) else WrStrF(F, '');
+    ftDataAddr: WrIntF(F, v.DataAddr);
+  else
+    raise Exception.Create('internal: value kind not imageable');
+  end;
+end;
+
+function RdValueF(var F: File): TForthValue;
+var t: Byte;
+begin
+  t := RdByteF(F);
+  case TForthType(t) of
+    ftInteger:  Result := MakeInt(RdIntF(F));
+    ftDouble:   Result := MakeDouble(RdI64F(F));
+    ftReal:     Result := MakeReal(RdDblF(F));
+    ftString:   Result := MakeString(RdStrF(F));
+    ftDataAddr: Result := MakeDataAddr(RdIntF(F));
+  else
+    raise Exception.Create('Corrupt image: bad value kind');
+  end;
+end;
+
+(* --- base/user word classification --- *)
+
+(* Walk only the pristine base chain, so a user word that shadows a base name
+   never captures a base reference. *)
+function FindBaseWord(const Name: ShortString): PWord;
+var curr: PWord; up: ShortString;
+begin
+  up := UpperCase(Name);
+  curr := BaseForthHead;
+  while curr <> nil do
+  begin
+    if curr^.Name = up then Exit(curr);
+    curr := curr^.Prev;
+  end;
+  Result := nil;
+end;
+
+function UserIndexOf(p: PWord): Integer;
+var i: Integer;
+begin
+  for i := 0 to High(ImgDelta) do
+    if ImgDelta[i] = p then Exit(i);
+  Result := -1;
+end;
+
+(* The VALUE/DEFER/CONSTANT word that owns a given value cell, or nil. Used to
+   turn a (TO) operand (a bare pointer into a word's cell) back into a word
+   reference. *)
+function FindValueCellOwner(pv: PForthValue): PWord;
+var w: PWord;
+begin
+  w := ForthWordList^.Head;
+  while w <> nil do
+  begin
+    if (PForthValue(w^.Param) = pv) and
+       ((w^.Code = TWordProc(@OpValueRuntime)) or
+        (w^.Code = TWordProc(@OpDeferRuntime)) or
+        (w^.Code = TWordProc(@OpConstRuntime))) then
+      Exit(w);
+    w := w^.Prev;
+  end;
+  Result := nil;
+end;
+
+procedure WrWordRefF(var F: File; p: PWord);
+var idx: Integer;
+begin
+  if p = nil then begin WrByteF(F, WR_NIL); Exit; end;
+  idx := UserIndexOf(p);
+  if idx >= 0 then
+  begin
+    WrByteF(F, WR_USER);
+    WrIntF(F, idx);
+  end
+  else
+  begin
+    if FindBaseWord(p^.Name) <> p then
+      raise Exception.Create('SAVE-IMAGE: cannot image a reference to ' + p^.Name);
+    WrByteF(F, WR_BASE);
+    WrStrF(F, p^.Name);
+  end;
+end;
+
+function RdWordRefF(var F: File): PWord;
+var tag: Byte; nm: ShortString; idx: Integer;
+begin
+  tag := RdByteF(F);
+  case tag of
+    WR_NIL:  Result := nil;
+    WR_USER:
+      begin
+        idx := RdIntF(F);
+        if (idx < 0) or (idx > High(ImgWordPtrs)) then
+          raise Exception.Create('Corrupt image: word index out of range');
+        Result := ImgWordPtrs[idx];
+      end;
+    WR_BASE:
+      begin
+        nm := RdStrF(F);
+        Result := FindBaseWord(nm);
+        if Result = nil then
+          raise Exception.Create('Image needs a base word this build lacks: ' + nm);
+      end;
+  else
+    raise Exception.Create('Corrupt image: bad word reference');
+  end;
+end;
+
+(* The kind tag for a user word, or -1 if its defining behavior cannot be
+   serialized yet. *)
+function WordKind(w: PWord): Integer;
+begin
+  if w^.Code = TWordProc(@OpDoCol) then Result := WK_COLON
+  else if w^.Code = TWordProc(@OpConstRuntime) then Result := WK_CONST
+  else if w^.Code = TWordProc(@OpValueRuntime) then Result := WK_VALUE
+  else if w^.Code = TWordProc(@OpDeferRuntime) then Result := WK_DEFER
+  else if w^.Code = TWordProc(@OpVarRuntime) then Result := WK_VAR
+  else if w^.Code = TWordProc(@OpCreateRuntime) then Result := WK_CREATE
+  else Result := -1;
+end;
+
+(* --- the user-delta fingerprint for build-locking --- *)
+
+function BaseFingerprint: Integer;
+var w: PWord; h: LongWord; i: Integer;
+begin
+  h := 2166136261;
+  w := BaseForthHead;
+  while w <> nil do
+  begin
+    for i := 1 to Length(w^.Name) do
+      h := (h xor Byte(w^.Name[i])) * 16777619;
+    h := h xor $5A5A5A5A;
+    w := w^.Prev;
+  end;
+  Result := Integer(h);
+end;
+
+(* Collect the user delta (words added after the baseline), oldest first, and
+   verify every one is serializable. Raises with the offending word named if
+   not, before any file is touched. The heap symbol for a VARIABLE/BUFFER: word
+   gives its size. *)
+procedure CollectAndCheckDelta;
+var
+  w: PWord;
+  n, i, j: Integer;
+  body: PPWord;
+  cell: PWord;
+  pv: PForthValue;
+begin
+  if (Length(ObjTypes) > BaseObjTypesLen) or (Length(Selectors) > BaseSelectorsLen) then
+    raise Exception.Create('SAVE-IMAGE: the object system is in use, which the image does not yet cover');
+
+  (* Count the delta. *)
+  n := 0;
+  w := ForthWordList^.Head;
+  while (w <> nil) and (w <> BaseForthHead) do begin Inc(n); w := w^.Prev; end;
+  SetLength(ImgDelta, n);
+  w := ForthWordList^.Head;
+  for i := n - 1 downto 0 do begin ImgDelta[i] := w; w := w^.Prev; end;
+
+  (* Check each. *)
+  for i := 0 to n - 1 do
+  begin
+    w := ImgDelta[i];
+    case WordKind(w) of
+      WK_COLON:
+        begin
+          body := PPWord(w^.Param);
+          j := 0;
+          while j < w^.BodyLen do
+          begin
+            cell := PPWord(PByte(body) + j * SizeOf(PWord))^;
+            if cell = pLit then
+            begin
+              pv := PForthValue(PPWord(PByte(body) + (j + 1) * SizeOf(PWord))^);
+              if pv^.VType in [ftCodeAddr, ftObject] then
+                raise Exception.Create('SAVE-IMAGE: ' + w^.Name +
+                  ' uses a quotation or execution-token literal, not yet imageable');
+              Inc(j, 2);
+            end
+            else if (cell = pStoreToValue) then
+            begin
+              pv := PForthValue(PPWord(PByte(body) + (j + 1) * SizeOf(PWord))^);
+              if FindValueCellOwner(pv) = nil then
+                raise Exception.Create('SAVE-IMAGE: ' + w^.Name +
+                  ' stores into a cell with no owning VALUE or DEFER word');
+              Inc(j, 2);
+            end
+            else if (cell = pBranch) or (cell = p0Branch) or (cell = pLoop)
+                 or (cell = pEnterLocals) or (cell = pPushLocal)
+                 or (cell = pRunImm) or (cell = pCompWord) then
+              Inc(j, 2)
+            else
+              Inc(j, 1);
+          end;
+        end;
+      WK_CONST, WK_VALUE:
+        begin
+          pv := PForthValue(w^.Param);
+          if pv^.VType in [ftCodeAddr, ftObject] then
+            raise Exception.Create('SAVE-IMAGE: ' + w^.Name +
+              ' holds an execution token or object, not yet imageable');
+        end;
+      WK_DEFER, WK_VAR, WK_CREATE:
+        begin
+          if (WordKind(w) = WK_CREATE) and (PCreateData(w^.Param)^.DoesCode <> nil) then
+            raise Exception.Create('SAVE-IMAGE: ' + w^.Name +
+              ' was built with DOES>, not yet imageable');
+        end;
+    else
+      raise Exception.Create('SAVE-IMAGE: ' + w^.Name +
+        ' is a kind of definition the image does not yet cover');
+    end;
+  end;
+end;
+
+(* Size of a VARIABLE/BUFFER: word, from its heap symbol. *)
+function VarSizeOf(addr: Integer): Integer;
+var hs: PHeapSymbol;
+begin
+  hs := HeapSymbols;
+  while hs <> nil do
+  begin
+    if hs^.Addr = addr then Exit(hs^.Size);
+    hs := hs^.Prev;
+  end;
+  Result := SizeOf(Integer);
+end;
+
+procedure WrColonBody(var F: File; w: PWord);
+var
+  body: PPWord;
+  cell, opnd: PWord;
+  j, idx: Integer;
+  pv: PForthValue;
+begin
+  body := PPWord(w^.Param);
+  WrIntF(F, w^.BodyLen);
+  j := 0;
+  while j < w^.BodyLen do
+  begin
+    cell := PPWord(PByte(body) + j * SizeOf(PWord))^;
+    (* the op or call cell itself is always a word reference *)
+    WrByteF(F, CK_WORDREF); WrWordRefF(F, cell);
+    if cell = pLit then
+    begin
+      pv := PForthValue(PPWord(PByte(body) + (j + 1) * SizeOf(PWord))^);
+      WrByteF(F, CK_LITVAL); WrValueF(F, pv^);
+      Inc(j, 2);
+    end
+    else if cell = pStoreToValue then
+    begin
+      pv := PForthValue(PPWord(PByte(body) + (j + 1) * SizeOf(PWord))^);
+      WrByteF(F, CK_TOCELL); WrWordRefF(F, FindValueCellOwner(pv));
+      Inc(j, 2);
+    end
+    else if (cell = pBranch) or (cell = p0Branch) or (cell = pLoop) then
+    begin
+      opnd := PPWord(PByte(body) + (j + 1) * SizeOf(PWord))^;
+      idx := (PByte(opnd) - PByte(body)) div SizeOf(PWord);
+      if (idx < 0) or (idx > w^.BodyLen) then
+        raise Exception.Create('SAVE-IMAGE: ' + w^.Name + ' has an out-of-range branch');
+      WrByteF(F, CK_BRANCH); WrIntF(F, idx);
+      Inc(j, 2);
+    end
+    else if (cell = pEnterLocals) or (cell = pPushLocal) then
+    begin
+      opnd := PPWord(PByte(body) + (j + 1) * SizeOf(PWord))^;
+      WrByteF(F, CK_INT); WrIntF(F, PtrInt(opnd));
+      Inc(j, 2);
+    end
+    else if (cell = pRunImm) or (cell = pCompWord) then
+    begin
+      opnd := PPWord(PByte(body) + (j + 1) * SizeOf(PWord))^;
+      WrByteF(F, CK_WORDREF); WrWordRefF(F, opnd);
+      Inc(j, 2);
+    end
+    else
+      Inc(j, 1);
+  end;
+end;
+
+procedure SaveImage(const FileName: String);
+var
+  F: File;
+  i, heapLen: Integer;
+  w: PWord;
+begin
+  CollectAndCheckDelta;  (* raises before any file is created if unsupported *)
+
+  AssignFile(F, FileName);
+  {$I-} Rewrite(F, 1); {$I+}
+  if IOResult <> 0 then raise Exception.Create('Failed to create image file: ' + FileName);
+  try
+    WrIntF(F, IMAGE_MAGIC);
+    WrIntF(F, IMAGE_VERSION);
+    WrIntF(F, BaseFingerprint);
+    WrIntF(F, BaseHeapPtr);
+    heapLen := HeapPtr - BaseHeapPtr;
+    WrIntF(F, heapLen);
+    if heapLen > 0 then WrBytes(F, Heap[BaseHeapPtr], heapLen);
+
+    WrIntF(F, Length(ImgDelta));
+    for i := 0 to High(ImgDelta) do
+    begin
+      w := ImgDelta[i];
+      WrStrF(F, w^.Name);
+      if w^.IsImmediate then WrByteF(F, 1) else WrByteF(F, 0);
+      WrByteF(F, WordKind(w));
+      case WordKind(w) of
+        WK_COLON:  WrColonBody(F, w);
+        WK_CONST, WK_VALUE: WrValueF(F, PForthValue(w^.Param)^);
+        WK_DEFER:
+          begin
+            if PForthValue(w^.Param)^.CodeAddr = nil then WrWordRefF(F, nil)
+            else WrWordRefF(F, PWord(PForthValue(w^.Param)^.CodeAddr));
+          end;
+        WK_VAR:
+          begin
+            WrIntF(F, Integer(PtrUInt(w^.Param)));
+            WrIntF(F, VarSizeOf(Integer(PtrUInt(w^.Param))));
+          end;
+        WK_CREATE: WrIntF(F, PCreateData(w^.Param)^.DataAddr);
+      end;
+    end;
+  finally
+    CloseFile(F);
+  end;
+  WriteLn(EngineOut, 'Saved ', Length(ImgDelta), ' definition(s) and ', heapLen,
+    ' heap byte(s) to "', FileName, '".');
+end;
+
+(* Rebuild one colon body from the stream into a fresh cell array. Branch
+   targets are read as indices and relocated after every cell is in place. *)
+function RdColonBody(var F: File): PPWord;
+var
+  len, j, idx: Integer;
+  arr: PPWord;
+  ctag: Byte;
+  brPos, brTgt: array of Integer;
+  nbr: Integer;
+  pv: PForthValue;
+  owner: PWord;
+begin
+  len := RdIntF(F);
+  if (len < 0) or (len > MAX_COMPILE_BUF) then
+    raise Exception.Create('Corrupt image: bad body length');
+  GetMem(arr, len * SizeOf(PWord));
+  SetLength(brPos, len);
+  SetLength(brTgt, len);
+  nbr := 0;
+  for j := 0 to len - 1 do
+  begin
+    ctag := RdByteF(F);
+    case ctag of
+      CK_WORDREF:
+        PPWord(PByte(arr) + j * SizeOf(PWord))^ := RdWordRefF(F);
+      CK_LITVAL:
+        begin
+          New(pv);
+          pv^ := RdValueF(F);
+          PPWord(PByte(arr) + j * SizeOf(PWord))^ := PWord(pv);
+        end;
+      CK_TOCELL:
+        begin
+          owner := RdWordRefF(F);
+          if owner = nil then raise Exception.Create('Corrupt image: TO cell has no owner');
+          PPWord(PByte(arr) + j * SizeOf(PWord))^ := PWord(owner^.Param);
+        end;
+      CK_BRANCH:
+        begin
+          idx := RdIntF(F);
+          if (idx < 0) or (idx > len) then
+            raise Exception.Create('Corrupt image: branch target out of range');
+          brPos[nbr] := j; brTgt[nbr] := idx; Inc(nbr);
+          PPWord(PByte(arr) + j * SizeOf(PWord))^ := nil;
+        end;
+      CK_INT:
+        PPWord(PByte(arr) + j * SizeOf(PWord))^ := PWord(PtrInt(RdIntF(F)));
+    else
+      raise Exception.Create('Corrupt image: bad body cell');
+    end;
+  end;
+  for j := 0 to nbr - 1 do
+    PPWord(PByte(arr) + brPos[j] * SizeOf(PWord))^ :=
+      PWord(PByte(arr) + brTgt[j] * SizeOf(PWord));
+  Result := arr;
+end;
+
+procedure LoadImage(const FileName: String);
+var
+  F: File;
+  magic, ver, fp, savedBase, heapLen, count, i: Integer;
+  nm: ShortString;
+  kinds: array of Byte;
+  deferTag: array of Byte;
+  deferName: array of ShortString;
+  deferIdx: array of Integer;
+  w: PWord;
+  pv: PForthValue;
+  cd: PCreateData;
+  addr, sz: Integer;
+  xt: PWord;
+begin
+  if not FileExists(FileName) then raise Exception.Create('File not found: ' + FileName);
+  AssignFile(F, FileName);
+  {$I-} Reset(F, 1); {$I+}
+  if IOResult <> 0 then raise Exception.Create('Failed to open image file: ' + FileName);
+  try
+    magic := RdIntF(F);
+    if magic <> IMAGE_MAGIC then raise Exception.Create('Not a TFC image: ' + FileName);
+    ver := RdIntF(F);
+    if ver <> IMAGE_VERSION then raise Exception.Create('Unsupported image version');
+    fp := RdIntF(F);
+    if fp <> BaseFingerprint then
+      raise Exception.Create('Image is from an incompatible tfc build');
+    savedBase := RdIntF(F);
+    if savedBase <> BaseHeapPtr then
+      raise Exception.Create('Image base heap mark does not match this build');
+
+    (* Reset only once the header has validated, so a bad file leaves the live
+       engine untouched. *)
+    ResetEngine;
+
+    heapLen := RdIntF(F);
+    if (heapLen < 0) or (BaseHeapPtr + heapLen > GC_BASE) then
+      raise Exception.Create('Corrupt image: bad heap length');
+    if heapLen > 0 then RdBytes(F, Heap[BaseHeapPtr], heapLen);
+    HeapPtr := BaseHeapPtr + heapLen;
+
+    count := RdIntF(F);
+    if (count < 0) or (count > 100000) then
+      raise Exception.Create('Corrupt image: bad definition count');
+    SetLength(ImgWordPtrs, count);
+    SetLength(kinds, count);
+    SetLength(deferTag, count);
+    SetLength(deferName, count);
+    SetLength(deferIdx, count);
+
+    (* One pass is enough: references in a colon body are always to an earlier
+       word or to the word itself, and a VALUE targeted by (TO) is defined
+       earlier, so by the time a record is read its targets already have stubs.
+       The stub is registered in ImgWordPtrs before its body is read, so a
+       recursive self-reference resolves. A DEFER's execution token is the one
+       reference that may point forward (it was set by IS to any word), so its
+       raw form is buffered here and resolved in a short second pass. *)
+    for i := 0 to count - 1 do
+    begin
+      nm := RdStrF(F);
+      New(w);
+      w^.Name := UpperCase(nm);
+      w^.IsImmediate := RdByteF(F) <> 0;
+      w^.IsTargetMacro := False;
+      w^.BodyLen := 0;
+      w^.Param := nil;
+      w^.Code := @OpExit;   (* placeholder until the kind is known *)
+      kinds[i] := RdByteF(F);
+      deferTag[i] := WR_NIL;
+      (* Register the stub and link it now, before reading a body that might
+         reference it (RECURSE). *)
+      w^.Prev := ForthWordList^.Head;
+      ForthWordList^.Head := w;
+      ImgWordPtrs[i] := w;
+      case kinds[i] of
+        WK_COLON:
+          begin
+            w^.Code := @OpDoCol;
+            w^.Param := RdColonBody(F);
+          end;
+        WK_CONST:
+          begin
+            w^.Code := @OpConstRuntime;
+            New(pv); pv^ := RdValueF(F); w^.Param := pv;
+          end;
+        WK_VALUE:
+          begin
+            w^.Code := @OpValueRuntime;
+            New(pv); pv^ := RdValueF(F); w^.Param := pv;
+          end;
+        WK_DEFER:
+          begin
+            w^.Code := @OpDeferRuntime;
+            New(pv); pv^.VType := ftCodeAddr; pv^.CodeAddr := nil; w^.Param := pv;
+            (* Buffer the xt reference; resolve after all stubs exist. *)
+            deferTag[i] := RdByteF(F);
+            case deferTag[i] of
+              WR_USER: deferIdx[i] := RdIntF(F);
+              WR_BASE: deferName[i] := RdStrF(F);
+              WR_NIL:  ;
+            else
+              raise Exception.Create('Corrupt image: bad DEFER reference');
+            end;
+          end;
+        WK_VAR:
+          begin
+            w^.Code := @OpVarRuntime;
+            addr := RdIntF(F);
+            sz := RdIntF(F);
+            w^.Param := Pointer(PtrUInt(addr));
+            RegisterHeapSymbol(w^.Name, addr, sz, ftInteger);
+          end;
+        WK_CREATE:
+          begin
+            w^.Code := @OpCreateRuntime;
+            New(cd);
+            cd^.DataAddr := RdIntF(F);
+            cd^.DoesCode := nil;
+            w^.Param := cd;
+          end;
+      else
+        raise Exception.Create('Corrupt image: unknown definition kind');
+      end;
+    end;
+
+    (* Resolve the buffered DEFER targets now that every stub exists. *)
+    for i := 0 to count - 1 do
+    begin
+      if kinds[i] = WK_DEFER then
+      begin
+        case deferTag[i] of
+          WR_NIL:  xt := nil;
+          WR_USER:
+            begin
+              if (deferIdx[i] < 0) or (deferIdx[i] > High(ImgWordPtrs)) then
+                raise Exception.Create('Corrupt image: DEFER index out of range');
+              xt := ImgWordPtrs[deferIdx[i]];
+            end;
+          WR_BASE:
+            begin
+              xt := FindBaseWord(deferName[i]);
+              if xt = nil then
+                raise Exception.Create('Image needs a base word this build lacks: ' + deferName[i]);
+            end;
+        else
+          xt := nil;
+        end;
+        PForthValue(ImgWordPtrs[i]^.Param)^.CodeAddr := xt;
+      end;
+    end;
+  finally
+    CloseFile(F);
+  end;
+  WriteLn(EngineOut, 'Loaded ', count, ' definition(s) and ', heapLen,
+    ' heap byte(s) from "', FileName, '".');
+end;
+
+procedure OpSaveImage; (* SAVE-IMAGE ( filename-str -- ) or SAVE-IMAGE <name> *)
+var FileName: ShortString;
+begin
+  FileName := FileNameArg;
+  if Trim(FileName) = '' then FileName := 'IMAGE.TFI';
+  SaveImage(FileName);
+end;
+
+procedure OpLoadImage; (* LOAD-IMAGE ( filename-str -- ) or LOAD-IMAGE <name> *)
+var FileName: ShortString;
+begin
+  FileName := FileNameArg;
+  if Trim(FileName) = '' then raise Exception.Create('LOAD-IMAGE requires a filename');
+  LoadImage(FileName);
+end;
+
 procedure InitDictionary;
 var
   w: PWord;
@@ -5326,6 +6013,8 @@ begin
   AddWord('TWORDS', @OpTargetWords);
   AddWord('SAVE-TARGET', @OpSaveTargetImage);
   AddWord('LOAD-TARGET', @OpLoadTargetImage);
+  AddWord('SAVE-IMAGE', @OpSaveImage);
+  AddWord('LOAD-IMAGE', @OpLoadImage);
   AddWord('.THEAP', @OpTargetHeapDump);
   AddWord('TSEE', @OpTargetSee);
 end;
@@ -5695,18 +6384,6 @@ begin
   TextRec(EngineOut).BufSize := 1;
   Rewrite(EngineOut);
 end;
-
-(* Baseline captured at the end of InitEngine: the pristine dictionary head, the
-   heap and target high-water marks, and the lengths of the growable registries.
-   ResetEngine rewinds to these to drop everything a user defined afterward. *)
-var
-  BaseForthHead: PWord = nil;
-  BaseHeapPtr: Integer = 0;
-  BaseHeapSymbols: PHeapSymbol = nil;
-  BaseObjTypesLen: Integer = 0;
-  BaseSelectorsLen: Integer = 0;
-  BaseTargetHead: PTargetWord = nil;
-  BaseTargetHeapPtr: Integer = 0;
 
 (* Build the full engine state. The one entry point a host calls at startup. *)
 procedure InitEngine;
