@@ -39,10 +39,27 @@ function RunScriptStream(var F: Text; ShowPrompt: Boolean): Boolean;
    Returns False if an unknown word aborted the run; raises on open failure. *)
 function RunScriptFile(const FileName: String): Boolean;
 
+type
+  (* A host assigns this to capture everything the engine prints. It receives
+     each chunk of output text as the engine emits it. When nil (the default),
+     engine output goes to standard output. Input is not hooked: an embedder
+     supplies input by calling RunProtected per line, or RunScriptStream with
+     its own text stream. *)
+  TTfcOutputHook = procedure(const Chunk: AnsiString);
+
+var
+  TfcOnOutput: TTfcOutputHook = nil;
+
 implementation
 
 uses
   SysUtils, Math;
+
+var
+  (* Engine console output device, forwarded to TfcOnOutput or standard output.
+     Declared here so every output site in the unit can reach it; its handler
+     functions and setup are defined with InitEngine below. *)
+  EngineOut: Text;
 
 type
   TForthType = (ftInteger, ftDouble, ftReal, ftString, ftCodeAddr, ftDataAddr, ftObject);
@@ -1256,19 +1273,19 @@ var
 begin
   v := PopD;
   case v.VType of
-    ftInteger: Write(IntToBase(v.IntVal, CurrentBase), ' ');
-    ftDouble:  Write(IntToBase(v.DIntVal, CurrentBase), ' ');
-    ftReal:    Write(v.RealVal:0:4, ' ');
-    ftString:  begin if v.StrPtr <> nil then Write(v.StrPtr^); Write(' '); end;
-    ftCodeAddr:Write('<code:', PtruInt(v.CodeAddr), '> ');
-    ftDataAddr:Write('<data:', v.DataAddr, '> ');
+    ftInteger: Write(EngineOut, IntToBase(v.IntVal, CurrentBase), ' ');
+    ftDouble:  Write(EngineOut, IntToBase(v.DIntVal, CurrentBase), ' ');
+    ftReal:    Write(EngineOut, v.RealVal:0:4, ' ');
+    ftString:  begin if v.StrPtr <> nil then Write(EngineOut, v.StrPtr^); Write(EngineOut, ' '); end;
+    ftCodeAddr:Write(EngineOut, '<code:', PtruInt(v.CodeAddr), '> ');
+    ftDataAddr:Write(EngineOut, '<data:', v.DataAddr, '> ');
   end;
   FreeValue(v);
 end;
 
 procedure OpCR;
 begin
-  WriteLn;
+  WriteLn(EngineOut);
 end;
 
 (* Pad a formatted number on the left to at least Width columns and print it,
@@ -1279,7 +1296,7 @@ var
 begin
   pad := '';
   while Length(pad) + Length(s) < Width do pad := pad + ' ';
-  Write(pad, s);
+  Write(EngineOut, pad, s);
 end;
 
 procedure OpDotR; (* ( n width -- ) signed, right-justified in the current base *)
@@ -1341,19 +1358,19 @@ procedure OpDotS;
 var
   i: Integer;
 begin
-  Write('<', DSP, '> ');
+  Write(EngineOut, '<', DSP, '> ');
   for i := 1 to DSP do
   begin
     case DStack[i].VType of
-      ftInteger: Write(DStack[i].IntVal, ' ');
-      ftDouble:  Write(DStack[i].DIntVal, ' ');
-      ftReal:    Write(DStack[i].RealVal:0:2, ' ');
-      ftString:  Write('"', DStack[i].StrPtr^, '" ');
-      ftCodeAddr:Write('<C:', PtruInt(DStack[i].CodeAddr), '> ');
-      ftDataAddr:Write('<D:', DStack[i].DataAddr, '> ');
+      ftInteger: Write(EngineOut, DStack[i].IntVal, ' ');
+      ftDouble:  Write(EngineOut, DStack[i].DIntVal, ' ');
+      ftReal:    Write(EngineOut, DStack[i].RealVal:0:2, ' ');
+      ftString:  Write(EngineOut, '"', DStack[i].StrPtr^, '" ');
+      ftCodeAddr:Write(EngineOut, '<C:', PtruInt(DStack[i].CodeAddr), '> ');
+      ftDataAddr:Write(EngineOut, '<D:', DStack[i].DataAddr, '> ');
     end;
   end;
-  WriteLn;
+  WriteLn(EngineOut);
 end;
 
 (* --- Memory & Heap --- *)
@@ -1667,7 +1684,7 @@ begin
   end
   else
   begin
-    WriteLn('Unhandled Exception: ', ErrCode);
+    WriteLn(EngineOut, 'Unhandled Exception: ', ErrCode);
     DSP := 0; RSP := 0; IP := nil;
     EngineRunning := False;
   end;
@@ -1815,11 +1832,11 @@ procedure OpOrder;
 var
   i: Integer;
 begin
-  Write('Context: ');
+  Write(EngineOut, 'Context: ');
   for i := 1 to SearchOrderCount do
-    if SearchOrder[i] <> nil then Write(SearchOrder[i]^.Name, ' ');
-  WriteLn;
-  WriteLn('Current: ', CurrentWordList^.Name);
+    if SearchOrder[i] <> nil then Write(EngineOut, SearchOrder[i]^.Name, ' ');
+  WriteLn(EngineOut);
+  WriteLn(EngineOut, 'Current: ', CurrentWordList^.Name);
 end;
 
 procedure OpVocabRuntime;
@@ -2251,12 +2268,12 @@ var
   i: Integer;
   TypeName: ShortString;
 begin
-  WriteLn('--- DATA STACK INSPECTION ---');
-  WriteLn('Depth (DSP): ', DSP);
+  WriteLn(EngineOut, '--- DATA STACK INSPECTION ---');
+  WriteLn(EngineOut, 'Depth (DSP): ', DSP);
 
   if DSP = 0 then
   begin
-    WriteLn('<empty>');
+    WriteLn(EngineOut, '<empty>');
     Exit;
   end;
 
@@ -2273,23 +2290,23 @@ begin
       TypeName := 'ftUnknown ';
     end;
 
-    Write('Slot [', i:2, '] @ $', IntToHex(PtruInt(@DStack[i]), 8),
+    Write(EngineOut, 'Slot [', i:2, '] @ $', IntToHex(PtruInt(@DStack[i]), 8),
           ' | Type: ', TypeName, ' | Value: ');
 
     case DStack[i].VType of
-      ftInteger:  WriteLn(DStack[i].IntVal);
-      ftDouble:   WriteLn(DStack[i].DIntVal);
-      ftReal:     WriteLn(DStack[i].RealVal:0:4);
+      ftInteger:  WriteLn(EngineOut, DStack[i].IntVal);
+      ftDouble:   WriteLn(EngineOut, DStack[i].DIntVal);
+      ftReal:     WriteLn(EngineOut, DStack[i].RealVal:0:4);
       ftString:
         if DStack[i].StrPtr <> nil then
-          WriteLn('"', DStack[i].StrPtr^, '" (Ptr: $', IntToHex(PtruInt(DStack[i].StrPtr), 8), ')')
+          WriteLn(EngineOut, '"', DStack[i].StrPtr^, '" (Ptr: $', IntToHex(PtruInt(DStack[i].StrPtr), 8), ')')
         else
-          WriteLn('<nil>');
-      ftCodeAddr: WriteLn('CodePtr: $', IntToHex(PtruInt(DStack[i].CodeAddr), 8));
-      ftDataAddr: WriteLn('HeapOffset: $', IntToHex(DStack[i].DataAddr, 4));
+          WriteLn(EngineOut, '<nil>');
+      ftCodeAddr: WriteLn(EngineOut, 'CodePtr: $', IntToHex(PtruInt(DStack[i].CodeAddr), 8));
+      ftDataAddr: WriteLn(EngineOut, 'HeapOffset: $', IntToHex(DStack[i].DataAddr, 4));
     end;
   end;
-  WriteLn('-----------------------------');
+  WriteLn(EngineOut, '-----------------------------');
 end;
 
 procedure OpWords; (* WORDS ( "prefix" -- )  prefix is optional *)
@@ -2306,11 +2323,11 @@ begin
   (* An optional prefix token following WORDS restricts the listing. *)
   FilterPrefix := UpperCase(NextRawToken);
 
-  WriteLn('=== SEARCH ORDER DICTIONARY DUMP ===');
+  WriteLn(EngineOut, '=== SEARCH ORDER DICTIONARY DUMP ===');
   if FilterPrefix <> '' then
-    WriteLn('Filter: Words starting with "', FilterPrefix, '"')
+    WriteLn(EngineOut, 'Filter: Words starting with "', FilterPrefix, '"')
   else
-    WriteLn('Filter: None (All words)');
+    WriteLn(EngineOut, 'Filter: None (All words)');
 
   for i := 1 to SearchOrderCount do
   begin
@@ -2318,15 +2335,15 @@ begin
     if wl <> nil then
     begin
       Inc(ListCount);
-      WriteLn;
-      WriteLn('[Wordlist: ', wl^.Name, ']');
+      WriteLn(EngineOut);
+      WriteLn(EngineOut, '[Wordlist: ', wl^.Name, ']');
 
       curr := wl^.Head;
       if curr = nil then
-        WriteLn('  <empty>')
+        WriteLn(EngineOut, '  <empty>')
       else
       begin
-        Write('  ');
+        Write(EngineOut, '  ');
         while curr <> nil do
         begin
           MatchesFilter := (FilterPrefix = '') or
@@ -2335,20 +2352,20 @@ begin
           begin
             Inc(WordCount);
             if curr^.IsImmediate then
-              Write(curr^.Name, '[imm] ')
+              Write(EngineOut, curr^.Name, '[imm] ')
             else
-              Write(curr^.Name, ' ');
+              Write(EngineOut, curr^.Name, ' ');
           end;
           curr := curr^.Prev;
         end;
-        WriteLn;
+        WriteLn(EngineOut);
       end;
     end;
   end;
 
-  WriteLn;
-  WriteLn('Total: ', WordCount, ' matching words across ', ListCount, ' wordlists.');
-  WriteLn('====================================');
+  WriteLn(EngineOut);
+  WriteLn(EngineOut, 'Total: ', WordCount, ' matching words across ', ListCount, ' wordlists.');
+  WriteLn(EngineOut, '====================================');
 end;
 
 (* Print Count bytes starting at StartAddr of the byte array at Base as a
@@ -2364,14 +2381,14 @@ begin
   RowStart := StartAddr - (StartAddr mod 16);
   while RowStart < EndAddr do
   begin
-    Write('$', IntToHex(RowStart, 4), ': ');
+    Write(EngineOut, '$', IntToHex(RowStart, 4), ': ');
     AsciiStr := '';
     for i := 0 to 15 do
     begin
       if (RowStart + i >= StartAddr) and (RowStart + i < EndAddr) then
       begin
         b := Base[RowStart + i];
-        Write(IntToHex(b, 2), ' ');
+        Write(EngineOut, IntToHex(b, 2), ' ');
         if (b >= 32) and (b <= 126) then
           AsciiStr := AsciiStr + Char(b)
         else
@@ -2379,12 +2396,12 @@ begin
       end
       else
       begin
-        Write('   ');
+        Write(EngineOut, '   ');
         AsciiStr := AsciiStr + ' ';
       end;
-      if i = 7 then Write(' ');
+      if i = 7 then Write(EngineOut, ' ');
     end;
-    WriteLn('| ', AsciiStr);
+    WriteLn(EngineOut, '| ', AsciiStr);
     Inc(RowStart, 16);
   end;
 end;
@@ -2423,9 +2440,9 @@ begin
   if StartAddr + Count > HEAP_SIZE then
     Count := HEAP_SIZE - StartAddr;
 
-  WriteLn('=== HEAP DUMP ($', IntToHex(StartAddr, 4), ' - ', Count, ' bytes) ===');
+  WriteLn(EngineOut, '=== HEAP DUMP ($', IntToHex(StartAddr, 4), ' - ', Count, ' bytes) ===');
   HexDump(@Heap[0], StartAddr, Count);
-  WriteLn('=========================================');
+  WriteLn(EngineOut, '=========================================');
 end;
 
 procedure OpInspectReturnStack; (* .RTYPES ( -- ) *)
@@ -2434,13 +2451,13 @@ var
   TypeName: ShortString;
   RawAddr: PtruInt;
 begin
-  WriteLn('=== RETURN STACK INSPECTION ===');
-  WriteLn('R-Depth (RSP): ', RSP);
+  WriteLn(EngineOut, '=== RETURN STACK INSPECTION ===');
+  WriteLn(EngineOut, 'R-Depth (RSP): ', RSP);
 
   if RSP = 0 then
   begin
-    WriteLn('<empty>');
-    WriteLn('===============================');
+    WriteLn(EngineOut, '<empty>');
+    WriteLn(EngineOut, '===============================');
     Exit;
   end;
 
@@ -2460,21 +2477,21 @@ begin
       TypeName := 'ftUnknown   ';
     end;
 
-    Write('RSlot [', i:2, '] @ $', IntToHex(RawAddr, 8), ' | Type: ', TypeName, ' | Value: ');
+    Write(EngineOut, 'RSlot [', i:2, '] @ $', IntToHex(RawAddr, 8), ' | Type: ', TypeName, ' | Value: ');
 
     case RStack[i].VType of
       ftInteger:
         if RStack[i].IntVal = CATCH_MARKER then
-          WriteLn('Sentinel [CATCH Active]')
+          WriteLn(EngineOut, 'Sentinel [CATCH Active]')
         else
-          WriteLn(RStack[i].IntVal);
-      ftCodeAddr: WriteLn('CodePtr: $', IntToHex(PtruInt(RStack[i].CodeAddr), 8));
-      ftDataAddr: WriteLn('HeapOffset: $', IntToHex(RStack[i].DataAddr, 4));
+          WriteLn(EngineOut, RStack[i].IntVal);
+      ftCodeAddr: WriteLn(EngineOut, 'CodePtr: $', IntToHex(PtruInt(RStack[i].CodeAddr), 8));
+      ftDataAddr: WriteLn(EngineOut, 'HeapOffset: $', IntToHex(RStack[i].DataAddr, 4));
     else
-      WriteLn('<raw value>');
+      WriteLn(EngineOut, '<raw value>');
     end;
   end;
-  WriteLn('===============================');
+  WriteLn(EngineOut, '===============================');
 end;
 
 (* --- Comments --- *)
@@ -2502,7 +2519,7 @@ begin
   for i := 1 to MAX_EDITOR_LINES do
     EdBuffer.Lines[i] := '';
   EdBuffer.LineCount := 0;
-  WriteLn('Editor buffer cleared.');
+  WriteLn(EngineOut, 'Editor buffer cleared.');
 end;
 
 procedure OpEditAppend; (* APPEND ( text-str -- ) *)
@@ -2535,13 +2552,13 @@ procedure OpEditList; (* LIST ( -- ) *)
 var
   i: Integer;
 begin
-  WriteLn('=== EDITOR BUFFER (', EdBuffer.LineCount, ' lines) ===');
+  WriteLn(EngineOut, '=== EDITOR BUFFER (', EdBuffer.LineCount, ' lines) ===');
   if EdBuffer.LineCount = 0 then
-    WriteLn('<empty>')
+    WriteLn(EngineOut, '<empty>')
   else
     for i := 1 to EdBuffer.LineCount do
-      WriteLn(i:3, ': ', EdBuffer.Lines[i]);
-  WriteLn('================================');
+      WriteLn(EngineOut, i:3, ': ', EdBuffer.Lines[i]);
+  WriteLn(EngineOut, '================================');
 end;
 
 procedure OpEditDelete; (* DELETE-LINE ( line-num -- ) *)
@@ -2567,7 +2584,7 @@ begin
 
   EdBuffer.Lines[EdBuffer.LineCount] := '';
   Dec(EdBuffer.LineCount);
-  WriteLn('Line ', TargetLine, ' deleted.');
+  WriteLn(EngineOut, 'Line ', TargetLine, ' deleted.');
 end;
 
 procedure OpEditInsert; (* INSERT-LINE ( line-num text-str -- ) *)
@@ -2612,7 +2629,7 @@ begin
   EdBuffer.Lines[TargetLine] := InsertText;
   Inc(EdBuffer.LineCount);
 
-  WriteLn('Inserted line at position ', TargetLine, '.');
+  WriteLn(EngineOut, 'Inserted line at position ', TargetLine, '.');
 end;
 
 procedure OpEditRun; (* RUN ( -- )  compile and execute the buffer *)
@@ -2621,15 +2638,15 @@ var
 begin
   if EdBuffer.LineCount = 0 then
   begin
-    WriteLn('Nothing to run: buffer empty.');
+    WriteLn(EngineOut, 'Nothing to run: buffer empty.');
     Exit;
   end;
 
-  WriteLn('--- Executing Buffer ---');
+  WriteLn(EngineOut, '--- Executing Buffer ---');
   for i := 1 to EdBuffer.LineCount do
     if Trim(EdBuffer.Lines[i]) <> '' then
       ProcessLine(EdBuffer.Lines[i]);
-  WriteLn('--- Execution Complete ---');
+  WriteLn(EngineOut, '--- Execution Complete ---');
 end;
 
 procedure OpEditSave; (* SAVE-BUF ( filename-str -- ) or SAVE-BUF <name> *)
@@ -2654,7 +2671,7 @@ begin
     CloseFile(F);
   end;
 
-  WriteLn('Saved ', EdBuffer.LineCount, ' line(s) to "', FileName, '".');
+  WriteLn(EngineOut, 'Saved ', EdBuffer.LineCount, ' line(s) to "', FileName, '".');
 end;
 
 procedure OpEditLoad; (* LOAD-BUF ( filename-str -- ) or LOAD-BUF <name> *)
@@ -2691,7 +2708,7 @@ begin
     CloseFile(F);
   end;
 
-  WriteLn('Loaded ', EdBuffer.LineCount, ' line(s) from "', FileName, '".');
+  WriteLn(EngineOut, 'Loaded ', EdBuffer.LineCount, ' line(s) from "', FileName, '".');
 end;
 
 procedure OpEditFindReplace; (* FIND-REPLACE ( old-str new-str -- ) *)
@@ -2748,20 +2765,20 @@ begin
   for i := 1 to EdBuffer.LineCount do
     EdBuffer.Lines[i] := StringReplaceAll(EdBuffer.Lines[i], OldStr, NewStr);
 
-  WriteLn('Replaced ', MatchCount, ' occurrence(s) of "', OldStr, '" with "', NewStr, '".');
+  WriteLn(EngineOut, 'Replaced ', MatchCount, ' occurrence(s) of "', OldStr, '" with "', NewStr, '".');
 end;
 
 procedure OpEditMode; (* EDIT ( -- )  interactive multi-line entry *)
 var
   LineInput: String;
 begin
-  WriteLn('--- Interactive Text Editor ---');
-  WriteLn('Type lines of Forth code. Type END on a new line to finish.');
-  WriteLn;
+  WriteLn(EngineOut, '--- Interactive Text Editor ---');
+  WriteLn(EngineOut, 'Type lines of Forth code. Type END on a new line to finish.');
+  WriteLn(EngineOut);
 
   while True do
   begin
-    Write(EdBuffer.LineCount + 1:3, ': ');
+    Write(EngineOut, EdBuffer.LineCount + 1:3, ': ');
     ReadLn(LineInput);
     if UpperCase(Trim(LineInput)) = 'END' then Break;
 
@@ -2772,11 +2789,11 @@ begin
     end
     else
     begin
-      WriteLn('Buffer full!');
+      WriteLn(EngineOut, 'Buffer full!');
       Break;
     end;
   end;
-  WriteLn('Exited editor mode. Current total lines: ', EdBuffer.LineCount);
+  WriteLn(EngineOut, 'Exited editor mode. Current total lines: ', EdBuffer.LineCount);
 end;
 
 (* --- Named Heap Variables --- *)
@@ -3249,18 +3266,18 @@ procedure OpVars; (* .VARS ( -- ) *)
 var
   sym: PHeapSymbol;
 begin
-  WriteLn('=== NAMED HEAP VARIABLES ===');
+  WriteLn(EngineOut, '=== NAMED HEAP VARIABLES ===');
   sym := HeapSymbols;
   if sym = nil then
-    WriteLn('  <none>')
+    WriteLn(EngineOut, '  <none>')
   else
     while sym <> nil do
     begin
-      WriteLn('  ', sym^.Name, ' @ $', IntToHex(sym^.Addr, 4),
+      WriteLn(EngineOut, '  ', sym^.Name, ' @ $', IntToHex(sym^.Addr, 4),
               ' | ', sym^.Size, ' bytes');
       sym := sym^.Prev;
     end;
-  WriteLn('============================');
+  WriteLn(EngineOut, '============================');
 end;
 
 (* --- Free-List Heap Allocator --- *)
@@ -3404,19 +3421,19 @@ var
   Curr: PBlockHeader;
   StatusStr: ShortString;
 begin
-  WriteLn('=== HEAP FREE-LIST BLOCK MAP ===');
+  WriteLn(EngineOut, '=== HEAP FREE-LIST BLOCK MAP ===');
   Offset := GC_BASE;
   BlockIdx := 1;
   while Offset < HEAP_SIZE do
   begin
     Curr := PBlockHeader(@Heap[Offset]);
     if Curr^.IsFree = 1 then StatusStr := 'FREE     ' else StatusStr := 'ALLOCATED';
-    WriteLn('Block #', BlockIdx:3, ' | Addr: $', IntToHex(Offset, 4),
+    WriteLn(EngineOut, 'Block #', BlockIdx:3, ' | Addr: $', IntToHex(Offset, 4),
             ' | Payload: ', Curr^.Size:5, ' bytes | Status: ', StatusStr);
     Offset := Offset + HEADER_SIZE + Curr^.Size;
     Inc(BlockIdx);
   end;
-  WriteLn('================================');
+  WriteLn(EngineOut, '================================');
 end;
 
 (* --- 64x16 Block Editor --- *)
@@ -3457,7 +3474,7 @@ var
 begin
   nm := FileNameArg;
   if nm <> '' then BlockFileName := nm;
-  WriteLn('Block file target set to: ', BlockFileName);
+  WriteLn(EngineOut, 'Block file target set to: ', BlockFileName);
 end;
 
 procedure OpLoadBlock; (* LOAD-BLOCK ( block-num -- ) *)
@@ -3532,7 +3549,7 @@ begin
     CloseFile(F);
   end;
 
-  WriteLn('Saved Block #', TargetNum, ' to "', BlockFileName, '".');
+  WriteLn(EngineOut, 'Saved Block #', TargetNum, ' to "', BlockFileName, '".');
 end;
 
 procedure OpListBlock; (* LIST-BLOCK ( block-num -- ) *)
@@ -3551,10 +3568,10 @@ begin
   else
     TargetNum := CurrentBlockNum;
 
-  WriteLn('=== FORTH BLOCK #', TargetNum:3, ' (64x16) ===');
+  WriteLn(EngineOut, '=== FORTH BLOCK #', TargetNum:3, ' (64x16) ===');
   for r := 0 to BLOCK_ROWS - 1 do
-    WriteLn(r:2, ': |', GetBlockLine(r), '|');
-  WriteLn('==================================================================');
+    WriteLn(EngineOut, r:2, ': |', GetBlockLine(r), '|');
+  WriteLn(EngineOut, '==================================================================');
 end;
 
 procedure OpEditBlock; (* EDIT-BLOCK ( block-num -- )  interactive *)
@@ -3574,17 +3591,17 @@ begin
   else
     TargetNum := CurrentBlockNum;
 
-  WriteLn(#27'[2J'#27'[H'); (* clear screen via ANSI escapes *)
-  WriteLn('=================== VISUAL BLOCK EDITOR (BLOCK #', TargetNum:3, ') ===================');
-  WriteLn('Commands: <line 0-15> <text>, or SAVE, LIST, QUIT.');
-  WriteLn('------------------------------------------------------------------');
+  WriteLn(EngineOut, #27'[2J'#27'[H'); (* clear screen via ANSI escapes *)
+  WriteLn(EngineOut, '=================== VISUAL BLOCK EDITOR (BLOCK #', TargetNum:3, ') ===================');
+  WriteLn(EngineOut, 'Commands: <line 0-15> <text>, or SAVE, LIST, QUIT.');
+  WriteLn(EngineOut, '------------------------------------------------------------------');
 
   while True do
   begin
     for r := 0 to BLOCK_ROWS - 1 do
-      WriteLn(r:2, ': |', GetBlockLine(r), '|');
-    WriteLn('------------------------------------------------------------------');
-    Write('Block #', TargetNum, ' > ');
+      WriteLn(EngineOut, r:2, ': |', GetBlockLine(r), '|');
+    WriteLn(EngineOut, '------------------------------------------------------------------');
+    Write(EngineOut, 'Block #', TargetNum, ' > ');
     ReadLn(InputLine);
 
     InputLine := Trim(InputLine);
@@ -3599,7 +3616,7 @@ begin
 
     if UpperCase(InputLine) = 'LIST' then
     begin
-      WriteLn(#27'[2J'#27'[H');
+      WriteLn(EngineOut, #27'[2J'#27'[H');
       Continue;
     end;
 
@@ -3609,10 +3626,10 @@ begin
       if (r >= 0) and (r < BLOCK_ROWS) then
       begin
         SetBlockLine(r, Copy(InputLine, Pos(' ', InputLine) + 1, 64));
-        WriteLn(#27'[2J'#27'[H');
+        WriteLn(EngineOut, #27'[2J'#27'[H');
       end
       else
-        WriteLn('Line number must be between 0 and 15.');
+        WriteLn(EngineOut, 'Line number must be between 0 and 15.');
     end;
   end;
 end;
@@ -3636,14 +3653,14 @@ begin
   PushD(MakeInt(TargetNum));
   OpLoadBlock;
 
-  WriteLn('--- Evaluating Block #', TargetNum, ' ---');
+  WriteLn(EngineOut, '--- Evaluating Block #', TargetNum, ' ---');
   for r := 0 to BLOCK_ROWS - 1 do
   begin
     LineStr := Trim(GetBlockLine(r));
     if LineStr <> '' then
       ProcessLine(LineStr);
   end;
-  WriteLn('--- Block #', TargetNum, ' Evaluation Complete ---');
+  WriteLn(EngineOut, '--- Block #', TargetNum, ' Evaluation Complete ---');
 end;
 
 (* --- Metacompiler (cross-compiler) --- *)
@@ -3824,7 +3841,7 @@ begin
           ' does not match its declared stack effect');
       TCActive := False;
     end;
-    WriteLn('Target word ', TargetDefName, ' compiled at target address: $',
+    WriteLn(EngineOut, 'Target word ', TargetDefName, ' compiled at target address: $',
             IntToHex(FindTargetWord(TargetDefName)^.Addr, 4));
     Exit;
   end;
@@ -4360,13 +4377,13 @@ begin
             raise Exception.Create('Target ! address out of range');
           PatchTargetCell(a, b);
         end;
-      TOP_DOT:  Write(DPop, ' ');
-      TOP_CR:   WriteLn;
-      TOP_EMIT: Write(Char(DPop));
+      TOP_DOT:  Write(EngineOut, DPop, ' ');
+      TOP_CR:   WriteLn(EngineOut);
+      TOP_EMIT: Write(EngineOut, Char(DPop));
       TOP_PRINTSTR:
         begin
           a := ReadTargetCell(IP); Inc(IP, SizeOf(Integer));  (* length *)
-          for b := 0 to a - 1 do Write(Char(TargetHeap[IP + b]));
+          for b := 0 to a - 1 do Write(EngineOut, Char(TargetHeap[IP + b]));
           Inc(IP, ((a + 3) div SizeOf(Integer)) * SizeOf(Integer));
         end;
       TOP_DO:
@@ -4431,17 +4448,17 @@ procedure OpTargetWords; (* TWORDS ( -- ) list the target dictionary *)
 var
   curr: PTargetWord;
 begin
-  WriteLn('=== TARGET DICTIONARY ===');
+  WriteLn(EngineOut, '=== TARGET DICTIONARY ===');
   curr := TargetDict;
   while curr <> nil do
   begin
     if curr^.IsPrimitive then
-      WriteLn('  ', curr^.Name, '  (primitive op ', curr^.Opcode, ')')
+      WriteLn(EngineOut, '  ', curr^.Name, '  (primitive op ', curr^.Opcode, ')')
     else
-      WriteLn('  ', curr^.Name, '  @ $', IntToHex(curr^.Addr, 4));
+      WriteLn(EngineOut, '  ', curr^.Name, '  @ $', IntToHex(curr^.Addr, 4));
     curr := curr^.Prev;
   end;
-  WriteLn('=========================');
+  WriteLn(EngineOut, '=========================');
 end;
 
 (* Image file layout (little-endian 32-bit cells):
@@ -4497,7 +4514,7 @@ begin
     CloseFile(F);
   end;
 
-  WriteLn('Saved ', TargetHeapPtr, ' bytes and ', symCount, ' symbol(s) to "', FileName, '".');
+  WriteLn(EngineOut, 'Saved ', TargetHeapPtr, ' bytes and ', symCount, ' symbol(s) to "', FileName, '".');
 end;
 
 procedure OpLoadTargetImage; (* LOAD-TARGET ( filename-str -- ) or LOAD-TARGET <name> *)
@@ -4553,7 +4570,7 @@ begin
     CloseFile(F);
   end;
 
-  WriteLn('Loaded ', codeSize, ' bytes and ', symCount, ' symbol(s) from "', FileName, '".');
+  WriteLn(EngineOut, 'Loaded ', codeSize, ' bytes and ', symCount, ' symbol(s) from "', FileName, '".');
 end;
 
 procedure OpTargetHeapDump; (* .THEAP ( taddr len -- ) *)
@@ -4587,9 +4604,9 @@ begin
   EndAddr := StartAddr + LengthVal;
   if EndAddr > TARGET_SIZE then EndAddr := TARGET_SIZE;
 
-  WriteLn('=== TARGET HEAP DUMP ($', IntToHex(StartAddr, 4), ' to $', IntToHex(EndAddr - 1, 4), ') ===');
+  WriteLn(EngineOut, '=== TARGET HEAP DUMP ($', IntToHex(StartAddr, 4), ' to $', IntToHex(EndAddr - 1, 4), ') ===');
   HexDump(@TargetHeap[0], StartAddr, EndAddr - StartAddr);
-  WriteLn('===================================================');
+  WriteLn(EngineOut, '===================================================');
 end;
 
 function OpcodeName(op: Integer): ShortString;
@@ -4627,46 +4644,46 @@ begin
   if w = nil then raise Exception.Create('Target word not found: ' + nm);
   if w^.IsPrimitive then raise Exception.Create('TSEE needs a colon word, not a primitive');
 
-  WriteLn('=== TSEE ', w^.Name, ' @ $', IntToHex(w^.Addr, 4), ' ===');
+  WriteLn(EngineOut, '=== TSEE ', w^.Name, ' @ $', IntToHex(w^.Addr, 4), ' ===');
   ip := w^.Addr;
   while ip + SizeOf(Integer) <= TargetHeapPtr do
   begin
     op := ReadTargetCell(ip);
-    Write('  $', IntToHex(ip, 4), ': ', OpcodeName(op));
+    Write(EngineOut, '  $', IntToHex(ip, 4), ': ', OpcodeName(op));
     Inc(ip, SizeOf(Integer));
     case op of
       TOP_LIT:
         begin
-          Write(' ', ReadTargetCell(ip));
+          Write(EngineOut, ' ', ReadTargetCell(ip));
           Inc(ip, SizeOf(Integer));
         end;
       TOP_CALL:
         begin
           operand := ReadTargetCell(ip);
           Inc(ip, SizeOf(Integer));
-          Write(' $', IntToHex(operand, 4));
+          Write(EngineOut, ' $', IntToHex(operand, 4));
           nm := TargetNameAt(operand);
-          if nm <> '' then Write(' (', nm, ')');
+          if nm <> '' then Write(EngineOut, ' (', nm, ')');
         end;
       TOP_ZBRANCH, TOP_BRANCH, TOP_LOOP:
         begin
-          Write(' -> $', IntToHex(ReadTargetCell(ip), 4));
+          Write(EngineOut, ' -> $', IntToHex(ReadTargetCell(ip), 4));
           Inc(ip, SizeOf(Integer));
         end;
       TOP_PRINTSTR:
         begin
           operand := ReadTargetCell(ip);
           Inc(ip, SizeOf(Integer));
-          Write(' "');
-          for k := 0 to operand - 1 do Write(Char(TargetHeap[ip + k]));
-          Write('"');
+          Write(EngineOut, ' "');
+          for k := 0 to operand - 1 do Write(EngineOut, Char(TargetHeap[ip + k]));
+          Write(EngineOut, '"');
           Inc(ip, ((operand + 3) div SizeOf(Integer)) * SizeOf(Integer));
         end;
     end;
-    WriteLn;
+    WriteLn(EngineOut);
     if op = TOP_EXIT then Break;
   end;
-  WriteLn('=====================================');
+  WriteLn(EngineOut, '=====================================');
 end;
 
 (* --- Utility and defining words (items 2 and 3) --- *)
@@ -5556,9 +5573,55 @@ begin
   end;
 end;
 
+(* --- Output routing ---------------------------------------------------- *)
+
+(* All engine console output goes to EngineOut, a text device whose handler
+   forwards each chunk to TfcOnOutput when a host set it, or to standard output
+   otherwise. A one-byte buffer keeps output unbuffered, so a prompt reaches the
+   terminal before input is read, and a capturing host sees output as it is
+   produced. Writes to explicit files (SAVE-BUF, the block editor) bypass this
+   and stay on their own file handles. *)
+
+function EngineOutOpen(var T: TextRec): LongInt;
+begin
+  T.Mode := fmOutput;
+  EngineOutOpen := 0;
+end;
+
+function EngineOutFlush(var T: TextRec): LongInt;
+var
+  S: AnsiString;
+begin
+  if T.BufPos > 0 then
+  begin
+    SetString(S, PAnsiChar(T.BufPtr), T.BufPos);
+    T.BufPos := 0;
+    if Assigned(TfcOnOutput) then TfcOnOutput(S)
+    else System.Write(Output, S);
+  end;
+  EngineOutFlush := 0;
+end;
+
+function EngineOutClose(var T: TextRec): LongInt;
+begin
+  EngineOutClose := 0;
+end;
+
+procedure AssignEngineOut;
+begin
+  Assign(EngineOut, '');
+  TextRec(EngineOut).OpenFunc := @EngineOutOpen;
+  TextRec(EngineOut).InOutFunc := @EngineOutFlush;
+  TextRec(EngineOut).FlushFunc := @EngineOutFlush;
+  TextRec(EngineOut).CloseFunc := @EngineOutClose;
+  TextRec(EngineOut).BufSize := 1;
+  Rewrite(EngineOut);
+end;
+
 (* Build the full engine state. The one entry point a host calls at startup. *)
 procedure InitEngine;
 begin
+  AssignEngineOut;
   InitDictionary;
   InitHeap;
   InitTargetDict;
@@ -5600,13 +5663,13 @@ begin
   except
     on E: EUnknownWord do
     begin
-      WriteLn('ERROR: ', E.Message);
+      WriteLn(EngineOut, 'ERROR: ', E.Message);
       ResetAfterError(SavedDSP);
       Result := rrUnknownWord;
     end;
     on E: Exception do
     begin
-      WriteLn('ERROR: ', E.Message);
+      WriteLn(EngineOut, 'ERROR: ', E.Message);
       ResetAfterError(SavedDSP);
       Result := rrError;
     end;
@@ -5629,13 +5692,13 @@ begin
   begin
     if ShowPrompt then
     begin
-      if State = 0 then Write('ok> ') else Write('compiling> ');
+      if State = 0 then Write(EngineOut, 'ok> ') else Write(EngineOut, 'compiling> ');
     end;
     (* End of input (piped script ends, file ends, or Ctrl-D at the terminal):
        stop cleanly instead of spinning on empty reads forever. *)
     if Eof(F) then
     begin
-      if ShowPrompt then WriteLn;
+      if ShowPrompt then WriteLn(EngineOut);
       Break;
     end;
     ReadLn(F, InputLine);
@@ -5645,7 +5708,7 @@ begin
       Result := False;          (* script: a typo aborts the run *)
       Break;
     end;
-    if ShowPrompt then WriteLn;
+    if ShowPrompt then WriteLn(EngineOut);
   end;
 end;
 

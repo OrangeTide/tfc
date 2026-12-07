@@ -338,22 +338,31 @@ delta is serialized.
 Make the Forth engine usable inside a larger Pascal program (a text editor,
 game, or web server), not only as a standalone CLI.
 
-**Increment 1 done.** The engine is now the `tfcengine` unit (`tfcengine.pas`):
-dictionary, stacks, heap, object store, prelude, metacompiler, and the line
-interpreter. `tfc.pas` is a thin `program` that embeds it, owning argument
-parsing, terminal detection, the banner, and the exit status. The unit exposes
-`InitEngine`, `RunProtected ( -- TRunResult)`, `RunScriptStream`, and
+**Increment 1 done (unit extraction).** The engine is now the `tfcengine` unit
+(`tfcengine.pas`): dictionary, stacks, heap, object store, prelude, metacompiler,
+and the line interpreter. `tfc.pas` is a thin `program` that embeds it, owning
+argument parsing, terminal detection, the banner, and the exit status. The unit
+exposes `InitEngine`, `RunProtected ( -- TRunResult)`, `RunScriptStream`, and
 `RunScriptFile`. `Halt` is gone from the engine (a fatal prelude or baked-library
 error raises, and the host maps it to an exit status); all six `Halt` calls live
-in the CLI. The CLI and an independent demo both build against the unit and the
-full suite passes.
+in the CLI.
+
+**Increment 2 done (output capture).** All engine console output is routed
+through `EngineOut`, a text device whose handler forwards each chunk to the
+`TfcOnOutput` hook when a host sets one, or to standard output otherwise. A host
+captures everything the engine prints by assigning `TfcOnOutput`. A text device
+(rather than a callback at every call site) preserves the field-width formatting
+the inspection words use and kept the rewrite mechanical. Writes to explicit
+files (SAVE-BUF, block-editor save) stay on their own handles. Verified by the
+full suite (exact output unchanged) and a capture demo.
 
 Remaining work:
-- Route output and input through an indirection (a callback or an assignable
-  `Text`) instead of the ~170 direct Write/WriteLn and the ReadLn sites, so a
-  host can capture or supply I/O without reassigning the global Output/Input.
-  Today an embedder redirects the standard Output/Input files, which is enough
-  for many hosts but not all.
+- Input indirection. The interactive `ReadLn` sites (the REPL loop reads the
+  stream passed to `RunScriptStream`, the block editor reads standard input)
+  still read a `Text`. An embedder today supplies input by calling
+  `RunProtected` per line or `RunScriptStream` with its own stream, which covers
+  most hosts; a `TfcOnInput` hook would cover a host driving the interactive
+  loop without a stream.
 - A `ShutdownEngine` / reset entry so a long-running host can tear down or
   re-init cleanly (no teardown exists today; the OS reclaims on exit).
 - Richer API as needs appear: `ExecuteWord`, pushing and popping values from the

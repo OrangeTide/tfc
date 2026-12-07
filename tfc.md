@@ -85,10 +85,27 @@ begin
 end.
 ```
 
-The engine writes to the standard `Output` and reads from the standard `Input`,
-which a host can reassign to capture or redirect I/O, and it raises exceptions
-rather than calling `Halt`, so the host keeps control of its own lifecycle.
-`RunScriptStream` and `RunScriptFile` run whole scripts.
+The engine raises exceptions rather than calling `Halt`, so the host keeps
+control of its own lifecycle. `RunScriptStream` and `RunScriptFile` run whole
+scripts.
+
+To capture everything the engine prints, assign the `TfcOnOutput` hook. It
+receives each chunk of output as the engine emits it; while it is set, nothing
+goes to standard output. Clear it (set it to `nil`) to send output back to the
+terminal.
+
+```pascal
+var Captured: AnsiString = '';
+procedure Grab(const Chunk: AnsiString); begin Captured := Captured + Chunk; end;
+begin
+  InitEngine;
+  TfcOnOutput := @Grab;       { capture into a buffer, a GUI, a log... }
+  RunProtected('11 22 + .');  { "33 " is appended to Captured, not printed }
+end.
+```
+
+Input is not hooked: supply it by calling `RunProtected` per line, or
+`RunScriptStream` with your own text stream.
 
 ## Values and types
 
