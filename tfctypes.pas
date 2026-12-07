@@ -727,6 +727,33 @@ begin
   Result := True;
 end;
 
+(* Named locals from a `{ a b }` list at the head of a definition. Each name
+   binds the type of a popped data item and reads it back by name; the binding
+   term is shared, so inference through a local flows to its binding site. Locals
+   are read-only (no TO), frame-scoped (live only within the one definition), and
+   cleared at its `;`. *)
+var
+  Locals: array of record Name: ShortString; Typ: PTerm; end;
+
+procedure ClearLocals;
+begin SetLength(Locals, 0); end;
+
+procedure AddLocal(const name: ShortString; t: PTerm);
+begin
+  SetLength(Locals, Length(Locals) + 1);
+  Locals[High(Locals)].Name := UpperCase(name);
+  Locals[High(Locals)].Typ := t;
+end;
+
+function FindLocal(const name: ShortString; out t: PTerm): Boolean;
+var i: Integer; up: ShortString;
+begin
+  up := UpperCase(name);
+  for i := High(Locals) downto 0 do
+    if Locals[i].Name = up then begin t := Locals[i].Typ; Exit(True); end;
+  Result := False;
+end;
+
 procedure AddValueName(const name: ShortString; t: PTerm);
 begin
   SetLength(ValueNames, Length(ValueNames) + 1);
@@ -1013,12 +1040,20 @@ end;
    declared defSig is the error the spec requires. *)
 function SigInstance(const tok, defName: ShortString; defSig: PEffect;
   out inst: PEffect; out err: AnsiString): Boolean;
-var sig: PEffect;
+var sig: PEffect; lt: PTerm; Rp: Integer;
 begin
   err := '';
   if IsIntLiteral(tok) then begin inst := IntLiteralSig; Exit(True); end;
   if IsRealLiteral(tok) then begin inst := RealLiteralSig; Exit(True); end;
   if IsStringLiteral(tok) then begin inst := StrLiteralSig; Exit(True); end;
+  (* a named local shadows dictionary words; reading it pushes its bound type.
+     The term is shared (not instantiated), so uses unify with the binding. *)
+  if FindLocal(tok, lt) then
+  begin
+    Rp := FreshRow;
+    inst := NewEffect(Stk(Rp, []), Stk(Rp, [lt]));
+    Exit(True);
+  end;
   if (defName <> '') and (UpperCase(tok) = UpperCase(defName)) then
   begin
     if defSig = nil then
@@ -1566,6 +1601,35 @@ begin
   Result := True;
 end;
 
+(* Parse an optional `{ a b ... }` locals list at the head of a body. The top
+   data items are bound to the names, right to left (the last name takes the
+   top), popped from run, and recorded as read-only locals. Does nothing if the
+   next token is not `{`. *)
+function ParseLocals(const toks: array of ShortString; n: Integer;
+  var i: Integer; run: PEffect; out err: AnsiString): Boolean;
+var names: array of ShortString; k: Integer; t: PTerm; rest: TStackType;
+begin
+  err := '';
+  if (i >= n) or (toks[i] <> '{') then Exit(True);
+  Inc(i);                 (* past '{' *)
+  SetLength(names, 0);
+  while (i < n) and (toks[i] <> '}') do
+  begin
+    SetLength(names, Length(names) + 1);
+    names[High(names)] := toks[i];
+    Inc(i);
+  end;
+  if i >= n then begin err := 'locals list { missing }'; Exit(False); end;
+  Inc(i);                 (* past '}' *)
+  for k := High(names) downto 0 do
+  begin
+    EnsureTop(run^.Outp, t, rest);
+    run^.Outp := rest;
+    AddLocal(names[k], t);
+  end;
+  Result := True;
+end;
+
 (* Parse an annotation ( types -- types ) starting at toks[i] = '('. A bare type
    name Int/Real/Bool/String is a base type; any other name is an element
    variable (same name, same variable within the annotation). A fresh row
@@ -1705,11 +1769,18 @@ begin
   else
     body := IdentityEffect;
 
+  (* an optional `{ ... }` locals list binds the top items by name *)
+  ClearLocals;
+  if not ParseLocals(toks, n, i, body, err) then
+  begin ClearLocals; err := 'in definition ' + name + ': ' + err; Exit(False); end;
+
   if not ComposeSeq(body, name, annSig, toks, n, i, [';'], st, err) then
   begin
+    ClearLocals;
     err := 'in definition ' + name + ': ' + err;
     Exit(False);
   end;
+  ClearLocals;
   if st <> ';' then begin err := 'definition ' + name + ' missing ;'; Exit(False); end;
   if Length(RetTypes) > 0 then
   begin err := 'definition ' + name + ' leaves items on the return stack (missing R>)'; Exit(False); end;
@@ -1862,6 +1933,7 @@ begin
   SetLength(DefWords, 0);
   CreateIsNoName := False;
   RetReset;
+  ClearLocals;
   EffStr := ''; ErrMsg := ''; UnifyErr := '';
   SplitTokens(Src, toks, n);
 

@@ -98,5 +98,13 @@ ANSWER 42 = T?
 : GACROSS ( n -- n ) >R 3 0 DO LOOP R> ;
 7 GACROSS 7 = T?
 
+\ named locals { ... }
+: AVG { a b } a b + 2 / ;
+10 20 AVG 15 = T?
+: SUB2 { a b } a b - ;
+7 3 SUB2 4 = T?
+: SLEN { s } s STRLEN ;
+"hello" SLEN 5 = T?
+
 CR
 "V2-SMOKE-DONE" . CR

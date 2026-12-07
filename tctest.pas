@@ -330,6 +330,27 @@ begin
   Bad('rs-quot-leak','[: 5 >R ;]');                 (* quotation leaks a stash *)
   Bad('rs-top-leak','5 >R');                        (* top-level unbalanced *)
 
+  (* --- named locals { ... } --- *)
+
+  (* the classic: bind two args by name, right to left *)
+  Ok('loc-avg',    ': AVG { a b } a b + 2 / ;  10 20 AVG',  '( R -- R Int )');
+  (* a local reads its bound type; inference flows back to the binding site *)
+  Ok('loc-infer',  ': F { a } a a + ;  5 F',               '( R -- R Int )');
+  (* locals bind polymorphically when the body does not constrain them *)
+  Ok('loc-poly',   ': SWAP2 { a b } b a ;  1 2 SWAP2',      '( R -- R Int Int )');
+  (* a local keeps its declared type under an annotation *)
+  Ok('loc-annot',  ': G ( Int Int -- Int ) { a b } a b - ;  7 3 G', '( R -- R Int )');
+  (* a local carries a String type *)
+  Ok('loc-str',    ': H { s } s STRLEN ;  "hello" H',      '( R -- R Int )');
+  (* a quotation may read an enclosing local *)
+  Ok('loc-quot',   ': K { n } [: n + ;] ;  5 K',
+                   '( R -- R ( S Int -- S Int ) )');
+  (* locals are frame-scoped: the name is unknown outside its definition *)
+  Bad('loc-scope', ': P { a } a ;  a');                    (* a not visible here *)
+  (* locals are read-only: TO rejects a local (it is not a VALUE) *)
+  Bad('loc-noto',  ': Q { a } 5 TO a ;');
+  Bad('loc-nobrace',': R2 { a b a ;');                     (* missing } *)
+
   WriteLn;
   if Failures = 0 then
   begin
