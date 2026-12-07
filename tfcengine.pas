@@ -452,6 +452,10 @@ var
   CompMethodType: Integer = -1;
   CompMethodSel: ShortString = '';
 
+  (* Pictured numeric output hold buffer, built right to left by # / #S / HOLD /
+     SIGN between <# and #>. *)
+  PicBuf: ShortString = '';
+
   (* Current screen block editor state *)
   CurrentBlockData: TBlockData;
   CurrentBlockNum: Integer = 1;
@@ -1505,6 +1509,84 @@ begin
   s := UIntToBase(u, CurrentBase);
   WritePadded(s, vW.IntVal);
   FreeValue(vN); FreeValue(vW);
+end;
+
+(* --- Pictured numeric output: <# # #S HOLD SIGN #> --- *)
+
+(* Pull a numeric value off the stack as an Int64, for the pictured-output
+   words. Accepts a single or double cell. *)
+function PopPicNum(const op: ShortString): Int64;
+var v: TForthValue;
+begin
+  v := PopD;
+  case v.VType of
+    ftInteger: Result := v.IntVal;
+    ftDouble:  Result := v.DIntVal;
+  else
+    FreeValue(v);
+    raise Exception.Create(op + ' requires an integer');
+  end;
+end;
+
+procedure OpPicStart; (* <# ( -- ) begin a pictured conversion *)
+begin
+  PicBuf := '';
+end;
+
+(* # ( n -- n' ) convert one least-significant digit of the magnitude into the
+   buffer, in the current base, and leave the remaining quotient. *)
+procedure OpPicDigit;
+var
+  n: Int64;
+  u: QWord;
+  base: Integer;
+begin
+  n := PopPicNum('#');
+  base := CurrentBase;
+  u := QWord(n);
+  PicBuf := BASE_DIGITS[u mod QWord(base)] + PicBuf;
+  PushD(MakeDouble(Int64(u div QWord(base))));
+end;
+
+(* #S ( n -- 0 ) convert all remaining digits (at least one). *)
+procedure OpPicDigits;
+var
+  u: QWord;
+  base: Integer;
+begin
+  u := QWord(PopPicNum('#S'));
+  base := CurrentBase;
+  repeat
+    PicBuf := BASE_DIGITS[u mod QWord(base)] + PicBuf;
+    u := u div QWord(base);
+  until u = 0;
+  PushD(MakeInt(0));
+end;
+
+(* HOLD ( char -- ) insert a character into the buffer. *)
+procedure OpHold;
+var c: Int64;
+begin
+  c := PopPicNum('HOLD');
+  if (c >= 0) and (c <= 255) then PicBuf := Chr(c) + PicBuf;
+end;
+
+(* SIGN ( n -- ) prepend a minus sign when n is negative; drop n. Give it the
+   original signed value (saved before converting the magnitude). *)
+procedure OpSign;
+var n: Int64;
+begin
+  n := PopPicNum('SIGN');
+  if n < 0 then PicBuf := '-' + PicBuf;
+end;
+
+(* #> ( n -- str ) end the conversion: drop the number and push the buffer as a
+   string. tfc strings are first-class, so this yields a string rather than the
+   standard address/length pair. *)
+procedure OpPicEnd;
+begin
+  PopPicNum('#>');
+  PushD(MakeString(PicBuf));
 end;
 
 procedure OpDepth; (* DEPTH ( -- n ) number of items on the data stack *)
@@ -6025,6 +6107,12 @@ begin
   RegisterHeapSymbol('BASE', BaseVarAddr, SizeOf(Integer), ftInteger);
   AddWord('.R', @OpDotR);
   AddWord('U.R', @OpUDotR);
+  AddWord('<#', @OpPicStart);
+  AddWord('#', @OpPicDigit);
+  AddWord('#S', @OpPicDigits);
+  AddWord('HOLD', @OpHold);
+  AddWord('SIGN', @OpSign);
+  AddWord('#>', @OpPicEnd);
 
   (* Constants and settable values *)
   AddWord('CONSTANT', @OpConstant);
@@ -6352,7 +6440,7 @@ end;
    depending on an external file.  New convenience words belong here, not in a
    new Pascal Op procedure. *)
 const
-  PRELUDE: array[1..26] of ShortString = (
+  PRELUDE: array[1..31] of ShortString = (
     (* Number radix selectors: store the radix into the BASE variable. *)
     ': DECIMAL 10 BASE ! ;',
     ': HEX 16 BASE ! ;',
@@ -6377,6 +6465,12 @@ const
     ': <= > 0= ;',
     ': >= < 0= ;',
     ': ?DUP DUP IF DUP THEN ;',   (* ( n -- n n | 0 ) duplicate if non-zero *)
+    (* Everyday arithmetic helpers over the primitives above. *)
+    ': ABS DUP 0< IF NEGATE THEN ;',   (* ( n -- |n| ) *)
+    ': MIN 2DUP > IF SWAP THEN DROP ;',(* ( a b -- min ) *)
+    ': MAX 2DUP < IF SWAP THEN DROP ;',(* ( a b -- max ) *)
+    ': 2* 2 * ;',                 (* ( n -- n*2 ) *)
+    ': 2/ 2 / ;',                 (* ( n -- n/2 ) *)
     (* CASE / OF / ENDOF / ENDCASE, the classic high-level definition built on
        POSTPONE.  CASE pushes a 0 sentinel; each OF compiles a test that drops
        the selector and runs the clause on a match; ENDCASE resolves every

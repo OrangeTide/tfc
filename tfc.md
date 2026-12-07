@@ -218,6 +218,13 @@ LSHIFT ( x n -- x<<n ) shift left by n bits
 RSHIFT ( x n -- x>>n ) shift right by n bits, zero-filled (logical)
 ```
 
+From the prelude:
+
+```
+ABS ( n -- |n| )       MIN ( a b -- min )     MAX ( a b -- max )
+2* ( n -- n*2 )        2/ ( n -- n/2 )
+```
+
 `"val=" 42 +` gives `"val=42"`, and `"x" "y" +` gives `"xy"`.
 
 Higher math, all producing Real:
@@ -324,6 +331,31 @@ The base applies to Integer and Double values, in `.`, `.S`, `>STR`, `.R`,
 `>INT` round-trip. Real numbers always print in decimal, and `>REAL` always
 parses decimal, matching standard Forth where float conversion ignores the base.
 The hex dumps `DUMP` and `.HEAP` are always hex.
+
+### Pictured numeric output
+
+For custom number formatting there is the classic pictured-output set. It builds
+a string right to left between `<#` and `#>`, in the current base. Because tfc
+strings are first-class, `#>` yields a string (not the standard address/length
+pair), which you print with `.`.
+
+```
+<#    ( -- )        begin a conversion, clearing the buffer
+#     ( n -- n' )   convert one least-significant digit, leaving the quotient
+#S    ( n -- 0 )    convert all remaining digits (at least one)
+HOLD  ( char -- )   insert a character into the buffer
+SIGN  ( n -- )      prepend a minus sign when n is negative; drop n
+#>    ( n -- str )  end the conversion and push the built string
+```
+
+`#` and `#S` consume the magnitude, so convert `ABS` and supply the sign with
+`SIGN`, giving it the original value saved on the stack:
+
+```
+: U.  ( n -- )  <# #S #> . ;                   \ 255 U.  prints 255
+: .N  ( n -- )  DUP ABS <# #S SWAP SIGN #> . ;  \ -42 .N  prints -42
+: $.  ( cents -- )  <# # # 46 HOLD #S #> . ;    \ 12345 $.  prints 123.45
+```
 
 ## Defining words
 

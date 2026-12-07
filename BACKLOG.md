@@ -148,7 +148,7 @@ set of standard words that tfc does not provide. None are exotic; they are the
 everyday vocabulary a Forth programmer expects. Ranked by value to tfc as a
 calculator.
 
-1. **Number bases and formatted output.** **Done (except pictured output).**
+1. **Number bases and formatted output.** **Done.**
    `BASE` is a heap variable (radix 2 to 36, decimal at startup); `DECIMAL`,
    `HEX`, `BINARY`, and `OCTAL` are prelude words that store into it. The base
    drives `.`, `.S`, `>STR`, `>INT`, and integer literal parsing (`IntToBase` /
@@ -158,9 +158,12 @@ calculator.
    stay decimal, matching standard Forth (float conversion ignores the base);
    the hex dumps are always hex. Added `.R ( n width -- )` and
    `U.R ( u width -- )`, right-justified in the current base. Covered by the
-   base-* torture tests. Still open: pictured numeric output (`<# # #> HOLD
-   SIGN`), kept as a lower-priority follow-on since first-class strings and
-   `>STR` cover most string building. Number prefixes are now implemented:
+   base-* torture tests. Pictured numeric output is now implemented too:
+   `<# # #S HOLD SIGN #>` build a string right to left in the current base, and
+   `#>` yields a first-class string (not the standard address/length pair) since
+   tfc strings are values. Covered by the pic-* torture tests. Everyday
+   arithmetic helpers `ABS MIN MAX 2* 2/` were added to the prelude at the same
+   time. Number prefixes are now implemented:
    `#` decimal, `$` hex, `%` binary (Forth 2012), with a sign allowed before or
    after the prefix, in both literals and `>INT`. The integer reader no longer
    delegates to FPC's parser, so its non-standard `&`/`0x` forms are gone.

@@ -509,6 +509,22 @@ CREATE TBUF 8 ALLOT
 CREATE TTBL 2 , 3 , 5 , 7 ,
 "comma-table" . TTBL 3 CELLS + @ 7 ?=
 
+\ --- arithmetic helpers ---
+"abs-neg" . -7 ABS 7 ?=
+"abs-pos" . 7 ABS 7 ?=
+"min" . 3 9 MIN 3 ?=
+"max" . 3 9 MAX 9 ?=
+"two-star" . 21 2* 42 ?=
+"two-slash" . 21 2/ 10 ?=
+
+\ --- pictured numeric output ---
+"pic-unsigned" . 255 <# #S #> "255" ?=
+"pic-zero" . 0 <# #S #> "0" ?=
+"pic-hex" . 255 HEX <# #S #> "FF" ?= DECIMAL
+"pic-sign-neg" . -42 DUP ABS <# #S SWAP SIGN #> "-42" ?=
+"pic-sign-pos" . 42 DUP ABS <# #S SWAP SIGN #> "42" ?=
+"pic-hold" . 12345 <# # # 46 HOLD #S #> "123.45" ?=
+
 "TORTURE-COMPLETE" .
 .S
 BYE
