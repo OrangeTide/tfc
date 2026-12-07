@@ -222,6 +222,25 @@ begin
   (* the protected position must be a quotation, not a value *)
   Bad('rec-nonquot','5 6 [: 2 + ;] RECOVER');
 
+  (* --- typed-core words (for the engine gate) --- *)
+
+  Ok('tc-strlit',  '"hello"',        '( R -- R String )');
+  Ok('tc-strlit-sp','"a b c"',       '( R -- R String )');
+  Ok('tc-strlen',  '"hi" STRLEN',    '( R -- R Int )');
+  Ok('tc-concat',  '"a" "b" CONCAT', '( R -- R String )');
+  Ok('tc-substr',  '"abcd" 1 2 SUBSTR', '( R -- R String )');
+  Ok('tc-dot',     '5 .',            '( R -- R )');
+  Ok('tc-cr',      'CR',             '( R -- R )');
+  Ok('tc-abs',     '-3 ABS',         '( R -- R Int )');
+  Ok('tc-minmax',  '3 9 MIN 2 MAX',  '( R -- R Int )');
+  (* equality is polymorphic over a shared type; ordering stays numeric *)
+  Ok('tc-eq-int',  '5 5 =',          '( R -- R Bool )');
+  Ok('tc-eq-str',  '"a" "a" =',      '( R -- R Bool )');
+  Ok('tc-neq',     '"a" "b" <>',     '( R -- R Bool )');
+  Bad('tc-eq-clash','5 "a" =');      (* different types cannot be compared *)
+  Bad('tc-ord-str', '"a" "b" <');    (* ordering needs numbers *)
+  Bad('tc-concat-int','1 2 CONCAT'); (* CONCAT needs strings *)
+
   WriteLn;
   if Failures = 0 then
   begin

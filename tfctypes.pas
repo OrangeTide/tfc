@@ -564,6 +564,22 @@ begin
   AddSig('>INT',  TEff(Stk(R, [TBase(btReal)]), Stk(R, [TBase(btInt)])));
   AddSig('>STR',  TEff(Stk(R, [ea]), Stk(R, [TBase(btString)])));
 
+  (* String words. *)
+  AddSig('STRLEN', TEff(Stk(R, [TBase(btString)]), Stk(R, [TBase(btInt)])));
+  AddSig('CONCAT', TEff(Stk(R, [TBase(btString), TBase(btString)]),
+                        Stk(R, [TBase(btString)])));
+  AddSig('SUBSTR', TEff(Stk(R, [TBase(btString), TBase(btInt), TBase(btInt)]),
+                        Stk(R, [TBase(btString)])));
+
+  (* Printing: `.` prints and consumes any one value; CR prints a newline. *)
+  AddSig('.',  TEff(Stk(R, [ea]), Stk(R, [])));
+  AddSig('CR', TEff(Stk(R, []), Stk(R, [])));
+
+  (* Simple numeric prelude words (Int only for now; Real overloads deferred). *)
+  AddSig('ABS', TEff(Stk(R, [TBase(btInt)]), Stk(R, [TBase(btInt)])));
+  AddSig('MIN', TEff(Stk(R, [TBase(btInt), TBase(btInt)]), Stk(R, [TBase(btInt)])));
+  AddSig('MAX', TEff(Stk(R, [TBase(btInt), TBase(btInt)]), Stk(R, [TBase(btInt)])));
+
   (* Loop index words, each pushing an Int. They are meaningful only inside a
      DO/LOOP; scoping them to the loop is a later refinement. *)
   AddSig('I',  TEff(Stk(R, []), Stk(R, [TBase(btInt)])));
@@ -736,19 +752,50 @@ begin
   Result := NewEffect(Stk(R, []), Stk(R, [MkBase(btReal)]));
 end;
 
+(* A string literal is a token that opens with a double quote (SplitTokens keeps
+   the quoted span together). It pushes a String. *)
+function IsStringLiteral(const tok: ShortString): Boolean;
+begin
+  Result := (Length(tok) >= 1) and (tok[1] = '"');
+end;
+
+function StrLiteralSig: PEffect;
+var R: Integer;
+begin
+  R := FreshRow;
+  Result := NewEffect(Stk(R, []), Stk(R, [MkBase(btString)]));
+end;
+
 procedure SplitTokens(const Src: AnsiString; out toks: array of ShortString;
   out n: Integer);
-var i: Integer; cur: ShortString;
+var i: Integer; cur: ShortString; inStr: Boolean;
 begin
-  n := 0; cur := '';
-  for i := 1 to Length(Src) do
+  n := 0; cur := ''; inStr := False;
+  i := 1;
+  while i <= Length(Src) do
   begin
-    if Src[i] in [' ', #9, #10, #13] then
+    if inStr then
+    begin
+      cur := cur + Src[i];
+      if Src[i] = '"' then
+      begin
+        if n <= High(toks) then begin toks[n] := cur; Inc(n); end;
+        cur := ''; inStr := False;
+      end;
+    end
+    else if Src[i] = '"' then
+    begin
+      (* a quoted string literal keeps its spaces and stays one token *)
+      if cur <> '' then begin if n <= High(toks) then begin toks[n] := cur; Inc(n); end; cur := ''; end;
+      cur := '"'; inStr := True;
+    end
+    else if Src[i] in [' ', #9, #10, #13] then
     begin
       if cur <> '' then begin if n <= High(toks) then begin toks[n] := cur; Inc(n); end; cur := ''; end;
     end
     else
       cur := cur + Src[i];
+    Inc(i);
   end;
   if (cur <> '') and (n <= High(toks)) then begin toks[n] := cur; Inc(n); end;
 end;
@@ -840,6 +887,7 @@ begin
   err := '';
   if IsIntLiteral(tok) then begin inst := IntLiteralSig; Exit(True); end;
   if IsRealLiteral(tok) then begin inst := RealLiteralSig; Exit(True); end;
+  if IsStringLiteral(tok) then begin inst := StrLiteralSig; Exit(True); end;
   if (defName <> '') and (UpperCase(tok) = UpperCase(defName)) then
   begin
     if defSig = nil then
@@ -919,6 +967,13 @@ begin
             (u = '<=') or (u = '>=') or (u = '<>');
 end;
 
+(* Equality (= <>) works on any two operands of the same type and yields Bool.
+   Ordering (< > <= >=) is numeric only. *)
+function IsEqOp(const u: ShortString): Boolean;
+begin
+  Result := (u = '=') or (u = '<>');
+end;
+
 (* Is t a number (Int or Real), a free variable, or neither? *)
 function NumBase(t: PTerm; out b: TBaseType; out isVar: Boolean): Boolean;
 begin
@@ -977,6 +1032,14 @@ begin
   err := '';
   EnsureTop(run^.Outp, t2, rest1);
   EnsureTop(rest1, t1, rest0);
+  if IsEqOp(u) then
+  begin
+    (* equality: operands must share a type, of any kind; the result is Bool *)
+    if not UnifyTerm(t1, t2) then
+    begin err := u + ' compares values of different types: ' + UnifyErr; Exit(False); end;
+    run^.Outp := PushElem(rest0, MkBase(btBool));
+    Exit(True);
+  end;
   if not (NumBase(t1, b1, v1) and NumBase(t2, b2, v2)) then
   begin err := u + ' needs numeric operands'; Exit(False); end;
   if v1 and v2 then base := btInt
