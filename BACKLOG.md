@@ -301,6 +301,19 @@ separate language, tfc v2, specified in [V2-SPEC.md](V2-SPEC.md). The research
 path that started from the tinylang review is closed; its actionable v1 results
 are the Adopt and Longer term items above.
 
+Status: the v2 type system is built. The standalone checker `tfctypes.pas`
+(steps 1-7: stack-effect unifier, colon inference and annotations, typed control
+flow, quotations and `EXECUTE`, numeric overloading and conversions, records and
+objects, and `RECOVER` error handling) is driven by `tctest.pas`. The engine is
+forked: `tfcengine1.pas` and `tfc1.pas` are the frozen v1 snapshot (the v1
+torture suite runs against `tfc1`), and the live `tfcengine.pas` is v2: it embeds
+the checker and gates user input a definition or phrase at a time, rejecting a
+type error before compiling or running it. `tests/torture2.fth` and `run2.sh`
+test the gate. Deferred v2 refinements are listed in the V2-SPEC Progress
+section: runtime `ftBool`, collapsing `ftDouble`, typed return-stack transfer,
+and growing the typed core to the memory and defining words the gate now
+rejects.
+
 ### Skip
 
 - Their conservative GC'd region (A.34, ~169 lines of C) exists mainly for

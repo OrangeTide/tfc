@@ -708,3 +708,27 @@ Progress:
   variant `( R (R -- S) (R Int -- S) -- S )` is deferred). The v1 `CATCH`/`THROW`
   are not carried over. Covered by new `tctest` cases, positive and negative.
   Still standalone.
+- **Step 0 done (fork and gate).** The engine is forked and the checker is wired
+  in. `tfcengine1.pas` plus `tfc1.pas` are the frozen v1 snapshot; the v1 torture
+  suite now runs against `tfc1`. The live `tfcengine.pas` uses `tfctypes` and
+  gates user input: `RunProtected` buffers a whole definition or top-level phrase
+  (tracked by definition nesting across lines), runs the checker over all source
+  accepted so far plus the new unit, and rejects a type error with a `TYPE ERROR`
+  message before the engine compiles or runs the unit. The prelude and baked
+  libraries load through `ProcessLine`, bypassing the gate. `tfc.pas` reports
+  language `v2`. A new `tests/torture2.fth` plus `run2.sh` exercise the live
+  engine through the gate and are part of `make check`. The checker's core table
+  was extended to the typed-core word set (`STRLEN CONCAT SUBSTR`, `.` `CR`,
+  `ABS MIN MAX`, polymorphic equality `=`/`<>`, `RECURSE`, string literals).
+  Realized differently from the original plan: untypeable words (`?DUP`, runtime
+  `PICK`/`ROLL`, `CATCH`/`THROW`) are not removed from the runtime dictionary;
+  instead the strict gate rejects any unit that uses a word outside the typed
+  core, so they are unreachable in v2 source. Deferred runtime-representation
+  refinements: collapsing `ftDouble` and adding a runtime `ftBool` (booleans are
+  type-checked as a distinct type but erased to integer flags at runtime), typed
+  return-stack transfer (`>R`/`R>`/`R@` are not in the typed core yet), and
+  growing the typed core to cover memory and defining words (`VARIABLE`,
+  `CONSTANT`, `@`, `!`, `CREATE`, and so on), which the gate currently rejects.
+  Known limitations: the accepted-source context is re-checked in full on each
+  unit (quadratic over a long session), and a runtime error after a unit
+  type-checks can desync the checker's stack model from the engine's.
