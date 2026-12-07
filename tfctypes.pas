@@ -97,8 +97,6 @@ var
   (* The object types declared by the program, persistent across its definitions
      and reset per run. Method effect pointers live in EffArena, freed there. *)
   TypeTable: array of TTypeDesc;
-  (* The receiver type id while checking an M: body, or -1 outside a method. *)
-  CurSelf: Integer = -1;
 
 procedure ResetTypes;
 var i: Integer;
@@ -111,7 +109,6 @@ begin
   SetLength(RowBound, 0);
   SetLength(RowVal, 0);
   SetLength(TypeTable, 0);
-  CurSelf := -1;
 end;
 
 (* --- allocation and fresh variables --- *)
@@ -1290,7 +1287,7 @@ var
   top: PTerm; rest: TStackType; qterm: PTerm; qeff: PEffect; Rp: Integer;
   top2: PTerm; rest2: TStackType; peff: PEffect; vt: PTerm;
   cons, crea: PEffect; rt: PTerm;
-  rsSnap, rsThen, rsElse: TTermArr;
+  rsSnap, rsThen, rsElse: TTermArr; tid: Integer; initEff: PEffect;
 begin
   stopTok := ''; err := '';
   while i < n do
@@ -1449,14 +1446,6 @@ begin
       if not ComposeArith(run, utok, err) then Exit(False);
       Inc(i);
     end
-    else if utok = 'SELF' then
-    begin
-      if CurSelf < 0 then begin err := 'SELF used outside a method body'; Exit(False); end;
-      Rp := FreshRow;
-      pushE := NewEffect(Stk(Rp, []), Stk(Rp, [MkObj(CurSelf)]));
-      if not ComposeEffect(run, pushE, err) then Exit(False);
-      Inc(i);
-    end
     else if utok = 'RECURSE' then
     begin
       (* a self-call by keyword; like a self-name call it needs the definition's
@@ -1579,12 +1568,17 @@ begin
     end
     else if FindType(toks[i]) >= 0 then
     begin
-      (* a type name is a value only as `TYPE NEW`: construct a zeroed instance *)
+      (* a type name is a value only as `TYPE NEW`: construct an instance. If the
+         type (or an ancestor) defines .init, NEW runs it ( args ... obj -- obj ),
+         so the args are consumed and an instance of the type is left. *)
       if (i + 1 >= n) or (UpperCase(toks[i + 1]) <> 'NEW') then
       begin err := 'type name ' + toks[i] + ' is only valid before NEW'; Exit(False); end;
+      tid := FindType(toks[i]);
       Rp := FreshRow;
-      pushE := NewEffect(Stk(Rp, []), Stk(Rp, [MkObj(FindType(toks[i]))]));
+      pushE := NewEffect(Stk(Rp, []), Stk(Rp, [MkObj(tid)]));
       if not ComposeEffect(run, pushE, err) then Exit(False);
+      if FindMethod(tid, '.init', initEff) then
+        if not ComposeEffect(run, Instantiate(initEff), err) then Exit(False);
       Inc(i); Inc(i);         (* past TYPE NEW *)
     end
     else if (Length(toks[i]) >= 2) and (toks[i][1] = '.') and not IsRealLiteral(toks[i]) then
@@ -1841,16 +1835,26 @@ begin
       AddMethod(id, TypeTable[parent].Methods[j].Sel,
                 RetypeReceiver(TypeTable[parent].Methods[j].Eff, id));
 
+  (* Each field is `FIELD .sel ( Type )`. The ( Type ) is a one-token type the
+     engine skips as a comment and the checker reads. It generates a getter
+     .sel ( obj -- Type ) and a setter .sel! ( Type obj -- ), both consuming the
+     receiver, matching the engine's value-cell accessors. *)
   while (i < n) and (UpperCase(toks[i]) <> 'END-OBJECT') do
   begin
-    if not TypeByName(toks[i], fterm) then
-    begin err := 'object ' + name + ': unknown field type ' + toks[i]; Exit(False); end;
-    Inc(i);
-    if (i >= n) or (UpperCase(toks[i]) <> 'FIELD') then
-    begin err := 'object ' + name + ': expected FIELD after a type'; Exit(False); end;
+    if UpperCase(toks[i]) <> 'FIELD' then
+    begin err := 'object ' + name + ': expected FIELD'; Exit(False); end;
     Inc(i);
     if i >= n then begin err := 'object ' + name + ': FIELD missing selector'; Exit(False); end;
     sel := toks[i]; Inc(i);
+    if (i >= n) or (toks[i] <> '(') then
+    begin err := 'object ' + name + ': field ' + sel + ' needs a type, as ( Type )'; Exit(False); end;
+    Inc(i);                 (* past '(' *)
+    if (i >= n) or not TypeByName(toks[i], fterm) then
+    begin err := 'object ' + name + ': unknown field type for ' + sel; Exit(False); end;
+    Inc(i);
+    if (i >= n) or (toks[i] <> ')') then
+    begin err := 'object ' + name + ': field ' + sel + ' type must be one ( Type )'; Exit(False); end;
+    Inc(i);                 (* past ')' *)
     setsel := sel + '!';
     Rr := FreshRow;
     getEff := NewEffect(Stk(Rr, [MkObj(id)]), Stk(Rr, [fterm]));
@@ -1864,15 +1868,17 @@ begin
   Result := True;
 end;
 
-(* Parse `M: TYPE .sel body ;`. The body is inferred like a colon word, with the
-   receiver available via SELF (type TYPE) and consumed from the stack at entry.
-   The external effect puts the receiver on top of the body's input. *)
+(* Parse `M: TYPE .sel body ;`. The body is inferred like a colon word, but it
+   starts with the receiver (type TYPE) on top of the stack, matching the engine:
+   a method runs with its receiver on top. Access it stack-style (DUP ...) or
+   name it with a local, e.g. `.init { r self } ...`. There is no SELF word. The
+   method's effect is simply the inferred body effect (receiver on top in). *)
 function ParseMethod(const toks: array of ShortString; n: Integer;
   var i: Integer; out err: AnsiString): Boolean;
 var
   tname, sel, st: ShortString;
-  id, savedSelf: Integer;
-  body, methodEff: PEffect;
+  id, R: Integer;
+  body: PEffect;
 begin
   err := '';
   Inc(i);                 (* past M: *)
@@ -1885,21 +1891,25 @@ begin
   if i >= n then begin err := 'M: ' + tname + ' missing selector'; Exit(False); end;
   sel := toks[i]; Inc(i);
 
-  savedSelf := CurSelf;
-  CurSelf := id;
-  body := IdentityEffect;
+  (* seed the body with the receiver on top of the stack *)
+  R := FreshRow;
+  body := NewEffect(Stk(R, [MkObj(id)]), Stk(R, [MkObj(id)]));
+  ClearLocals;
+  if not ParseLocals(toks, n, i, body, err) then
+  begin ClearLocals; err := 'in method ' + tname + ' ' + sel + ': ' + err; Exit(False); end;
   if not ComposeSeq(body, '', nil, toks, n, i, [';'], st, err) then
   begin
-    CurSelf := savedSelf;
+    ClearLocals;
     err := 'in method ' + tname + ' ' + sel + ': ' + err;
     Exit(False);
   end;
-  CurSelf := savedSelf;
+  ClearLocals;
   if st <> ';' then begin err := 'method ' + tname + ' ' + sel + ' missing ;'; Exit(False); end;
+  if Length(RetTypes) > 0 then
+  begin err := 'method ' + tname + ' ' + sel + ' leaves items on the return stack'; Exit(False); end;
   Inc(i);                 (* past ';' *)
 
-  methodEff := NewEffect(PushElem(body^.Inp, MkObj(id)), body^.Outp);
-  AddMethod(id, sel, ApplyEffect(methodEff));
+  AddMethod(id, sel, ApplyEffect(body));
   Result := True;
 end;
 

@@ -106,5 +106,17 @@ ANSWER 42 = T?
 : SLEN { s } s STRLEN ;
 "hello" SLEN 5 = T?
 
+\ objects: OBJECT/FIELD ( Type )/END-OBJECT, M: receiver-on-stack + { self },
+\ NEW, .init, EXTENDS inheritance
+OBJECT POINT FIELD .X ( Int ) FIELD .Y ( Int ) END-OBJECT
+M: POINT .area { self } self .X self .Y * ;
+POINT NEW 3 OVER .X! 4 OVER .Y! DUP .area 12 = T? DROP
+OBJECT CIRCLE FIELD .R ( Int ) END-OBJECT
+M: CIRCLE .init { r self } r self .R! self ;
+5 CIRCLE NEW .R 5 = T?
+OBJECT POINT3 EXTENDS POINT FIELD .Z ( Int ) END-OBJECT
+POINT3 NEW 7 OVER .Y! DUP .Y 7 = T? DROP
+POINT3 NEW 9 OVER .Z! .Z 9 = T?
+
 CR
 "V2-SMOKE-DONE" . CR

@@ -782,10 +782,33 @@ Progress:
   within the one definition and cleared at its `;`), and may be read from inside
   a quotation (matching the runtime, which requires the frame to still be live
   when the quotation runs). This is the idiom StrongForth recommends over raw
-  `>R`/`R>`. Scoped to colon definitions for now: method (`M:`) bodies are not
-  covered, because the object layer has a separate engine-mismatch issue (below).
+  `>R`/`R>`. Method (`M:`) bodies use the same locals mechanism to bind the
+  receiver (`{ self }`) and any arguments.
   Covered by new `tctest` cases and exercised through the gate in
   `tests/torture2.fth`.
+- **Object layer reconciled with the engine.** The step-6 object typing now
+  matches the words the engine actually implements, so v2 object programs run
+  through the gate. A type is declared with `OBJECT NAME [EXTENDS PARENT] FIELD
+  .sel ( Type ) ... END-OBJECT`: each field states its own type as a `( Type )`
+  group after the selector (the engine skips that group as a comment, so no
+  engine change was needed). Each field generates a getter `.sel ( R Self -- R T
+  )` and a setter `.sel! ( R T Self -- R )`. Methods attach with `M: TYPE .sel
+  body ;` after `END-OBJECT`; the receiver arrives on top of the stack and is
+  bound with an ordinary `{ … self }` local, so there is no `SELF` word. `TYPE
+  NEW` constructs an instance and, when the type defines `.init ( args Self --
+  Self )`, runs it so the constructor can consume arguments from below the new
+  object. Selectors consume their receiver and dispatch at compile time on the
+  static object type on top of stack; a non-object or unknown receiver is a
+  located error. `SEALED TYPE` refuses further `M:`. Single-parent inheritance
+  copies the parent method table into the child, re-typing each receiver, so
+  inherited getters and methods work on a child handle. Decisions taken here,
+  superseding the step-6 prose above: field type as `FIELD .sel ( Type )`,
+  receiver on the stack plus an explicit `{ self }` local rather than a `SELF`
+  word, and `NEW` runs `.init`. Deferred: subtype polymorphism (passing a child
+  where a parent is declared; unification is still by exact identity), a `SUPER`
+  call to a parent's overridden method, and Self-return re-typing on
+  inheritance. Covered by new `tctest` cases, positive and negative, and
+  exercised through the gate in `tests/torture2.fth`.
 
 Deferred runtime-change candidates (need engine work, not just the checker):
 - **Alias-safe loop index.** tfc's `I`/`J` read a fixed return-stack slot
@@ -797,11 +820,3 @@ Deferred runtime-change candidates (need engine work, not just the checker):
   could be reimplemented to keep the index there and read it by frame, after
   which the checker restriction could be relaxed. This is an engine change to hot
   control-flow paths, so it is kept separate from the type work.
-- **Object layer vs. the engine.** The step-6 object typing (`OBJECT`/`EXTENDS`/
-  `FIELD`/`END-OBJECT`/`M:`/`SELF`/`NEW`) was designed against this spec's
-  proposed syntax and is verified only in the standalone `tctest`. The live
-  engine has no `SELF` word and uses a different object-definition syntax (it
-  rejects `Int FIELD .X` with "Unknown word: Int"), so v2 object programs do not
-  yet run through the gate. Reconciling the checker's object surface with the
-  engine's actual object words (and deciding `SELF`-word versus the manual's
-  `{ … self }` locals convention for the receiver) is a separate task.

@@ -171,49 +171,61 @@ begin
   Bad('mix-def',    ': BAD ( Real -- Int ) 1 + ;');   (* Real arg + Int literal: mixed *)
   Bad('to-int-bad', '5 >INT');                        (* >INT wants a Real *)
 
-  (* --- step 6: records and objects --- *)
+  (* --- records and objects (FIELD .sel ( Type ); receiver on stack; no SELF) --- *)
 
   (* NEW makes an instance; the type prints by name *)
-  Ok('obj-new',   'OBJECT POINT Int FIELD .X Int FIELD .Y END-OBJECT  POINT NEW',
+  Ok('obj-new',   'OBJECT POINT FIELD .X ( Int ) FIELD .Y ( Int ) END-OBJECT  POINT NEW',
                   '( R -- R POINT )');
   (* a field getter consumes the receiver and yields the field type *)
-  Ok('obj-get',   'OBJECT POINT Int FIELD .X Int FIELD .Y END-OBJECT  POINT NEW .X',
+  Ok('obj-get',   'OBJECT POINT FIELD .X ( Int ) FIELD .Y ( Int ) END-OBJECT  POINT NEW .X',
                   '( R -- R Int )');
   (* a field setter consumes a value and the receiver *)
-  Ok('obj-set',   'OBJECT POINT Int FIELD .X END-OBJECT  POINT NEW 5 SWAP .X!',
+  Ok('obj-set',   'OBJECT POINT FIELD .X ( Int ) END-OBJECT  POINT NEW 5 SWAP .X!',
                   '( R -- R )');
-  (* a method with SELF; .area reads two fields and multiplies *)
-  Ok('obj-method','OBJECT POINT Int FIELD .X Int FIELD .Y END-OBJECT  '
-                + 'M: POINT .area SELF .X SELF .Y * ;  POINT NEW .area',
+  (* a method names the receiver with a local and reads two fields *)
+  Ok('obj-method','OBJECT POINT FIELD .X ( Int ) FIELD .Y ( Int ) END-OBJECT  '
+                + 'M: POINT .area { self } self .X self .Y * ;  POINT NEW .area',
                   '( R -- R Int )');
+  (* stack-style method body (DUP) also works *)
+  Ok('obj-method2','OBJECT POINT FIELD .X ( Int ) FIELD .Y ( Int ) END-OBJECT  '
+                + 'M: POINT .area DUP .X SWAP .Y * ;  POINT NEW .area',
+                  '( R -- R Int )');
+  (* a field may hold an object type *)
+  Ok('obj-objfield','OBJECT PT FIELD .X ( Int ) END-OBJECT  '
+                + 'OBJECT SEG FIELD .A ( PT ) END-OBJECT  SEG NEW .A',
+                  '( R -- R PT )');
+  (* NEW runs .init, consuming its args; here one Int arg *)
+  Ok('obj-init',  'OBJECT CIRCLE FIELD .R ( Int ) END-OBJECT  '
+                + 'M: CIRCLE .init { r self } r self .R! self ;  5 CIRCLE NEW',
+                  '( R -- R CIRCLE )');
   (* an object type is usable in an annotation *)
-  Ok('obj-annot', 'OBJECT POINT Int FIELD .X END-OBJECT  '
+  Ok('obj-annot', 'OBJECT POINT FIELD .X ( Int ) END-OBJECT  '
                 + ': ORIGINX? ( POINT -- Bool ) .X 0 = ;  POINT NEW ORIGINX?',
                   '( R -- R Bool )');
   (* inherited getter and inherited method, receiver re-typed to the child *)
-  Ok('obj-inherit','OBJECT POINT Int FIELD .X Int FIELD .Y END-OBJECT  '
-                + 'M: POINT .area SELF .X SELF .Y * ;  '
-                + 'OBJECT POINT3 EXTENDS POINT Int FIELD .Z END-OBJECT  '
+  Ok('obj-inherit','OBJECT POINT FIELD .X ( Int ) FIELD .Y ( Int ) END-OBJECT  '
+                + 'M: POINT .area { self } self .X self .Y * ;  '
+                + 'OBJECT POINT3 EXTENDS POINT FIELD .Z ( Int ) END-OBJECT  '
                 + 'POINT3 NEW .area',
                   '( R -- R Int )');
-  Ok('obj-child-field','OBJECT POINT Int FIELD .X END-OBJECT  '
-                + 'OBJECT POINT3 EXTENDS POINT Int FIELD .Z END-OBJECT  '
+  Ok('obj-child-field','OBJECT POINT FIELD .X ( Int ) END-OBJECT  '
+                + 'OBJECT POINT3 EXTENDS POINT FIELD .Z ( Int ) END-OBJECT  '
                 + 'POINT3 NEW .Z',
                   '( R -- R Int )');
   (* the same selector name resolves per receiver type *)
-  Ok('obj-selcoexist','OBJECT A Int FIELD .V END-OBJECT  '
-                + 'OBJECT B Real FIELD .V END-OBJECT  A NEW .V B NEW .V',
+  Ok('obj-selcoexist','OBJECT A FIELD .V ( Int ) END-OBJECT  '
+                + 'OBJECT B FIELD .V ( Real ) END-OBJECT  A NEW .V B NEW .V',
                   '( R -- R Int Real )');
 
   (* negatives *)
-  Bad('obj-self-top','SELF');                           (* SELF outside a method *)
   Bad('obj-nonobj',  '5 .X');                           (* receiver not an object *)
-  Bad('obj-nomethod','OBJECT POINT Int FIELD .X END-OBJECT  POINT NEW .Q');
-  Bad('obj-setclash','OBJECT POINT Int FIELD .X END-OBJECT  POINT NEW 1.5 SWAP .X!');
-  Bad('obj-sealed',  'OBJECT POINT Int FIELD .X END-OBJECT  SEALED POINT  '
-                + 'M: POINT .area SELF .X ;');
-  Bad('obj-redef',   'OBJECT POINT Int FIELD .X END-OBJECT  OBJECT POINT Int FIELD .Y END-OBJECT');
-  Bad('obj-barenew', 'OBJECT POINT Int FIELD .X END-OBJECT  POINT DUP');
+  Bad('obj-notype',  'OBJECT POINT FIELD .X END-OBJECT'); (* field needs a ( Type ) *)
+  Bad('obj-nomethod','OBJECT POINT FIELD .X ( Int ) END-OBJECT  POINT NEW .Q');
+  Bad('obj-setclash','OBJECT POINT FIELD .X ( Int ) END-OBJECT  POINT NEW 1.5 SWAP .X!');
+  Bad('obj-sealed',  'OBJECT POINT FIELD .X ( Int ) END-OBJECT  SEALED POINT  '
+                + 'M: POINT .area { self } self .X ;');
+  Bad('obj-redef',   'OBJECT POINT FIELD .X ( Int ) END-OBJECT  OBJECT POINT FIELD .Y ( Int ) END-OBJECT');
+  Bad('obj-barenew', 'OBJECT POINT FIELD .X ( Int ) END-OBJECT  POINT DUP');
 
   (* --- step 7: typed error handling (RECOVER) --- *)
 
