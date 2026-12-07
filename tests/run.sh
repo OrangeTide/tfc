@@ -7,7 +7,9 @@
 set -eu
 
 DIR=$(dirname "$0")
-TFC="$DIR/../tfc"
+# The binary under test. Defaults to the frozen v1 engine (tfc1); override with
+# TFC=./tfc to run the torture suite against the live engine.
+TFC="${TFC:-$DIR/../tfc1}"
 SCRIPT="$DIR/torture.fth"
 
 if [ ! -x "$TFC" ]; then

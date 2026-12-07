@@ -66,13 +66,21 @@ version.inc: VERSION
 tfc: tfc.pas tfcengine.pas userlib.inc version.inc
 	$(FPC) $(FPCFLAGS) tfc.pas
 
+# tfcengine1 is the frozen v1 engine snapshot; tfc1.pas is its front end. It is
+# kept buildable and tested while the live tfcengine evolves into the typed v2.
+# It shares the generated userlib.inc and version.inc with tfc.
+tfc1: tfc1.pas tfcengine1.pas userlib.inc version.inc
+	$(FPC) $(FPCFLAGS) tfc1.pas
+
 # The tfc v2 static type checker lives in the tfctypes unit; tctest is its
 # standalone test driver. It has no dependency on the v1 engine.
 tctest: tctest.pas tfctypes.pas
 	$(FPC) $(FPCFLAGS) tctest.pas
 
-check: tfc tctest
-	@sh tests/run.sh
+# The v1 torture suite runs against the frozen tfc1; the v2 checker runs its own
+# standalone driver. run.sh honors a TFC environment variable for the binary.
+check: tfc tfc1 tctest
+	@TFC=./tfc1 sh tests/run.sh
 	@./tctest
 
 install: tfc $(INSTALL_DESKTOP)
@@ -131,5 +139,6 @@ regen-icons:
 clean:
 	rm -f tfc tfc.o tfcengine.o tfcengine.ppu userlib.inc version.inc
 	rm -f tctest tctest.o tfctypes.o tfctypes.ppu
+	rm -f tfc1 tfc1.o tfcengine1.o tfcengine1.ppu
 
 .PHONY: check clean install install-desktop uninstall uninstall-desktop icons regen-icons

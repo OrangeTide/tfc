@@ -6,6 +6,10 @@
 /tctest.o
 /tfctypes.o
 /tfctypes.ppu
+/tfc1
+/tfc1.o
+/tfcengine1.o
+/tfcengine1.ppu
 /userlib.inc
 /version.inc
 tests/*.tmp
