@@ -1234,6 +1234,15 @@ begin
       if not ComposeEffect(run, pushE, err) then Exit(False);
       Inc(i);
     end
+    else if utok = 'RECURSE' then
+    begin
+      (* a self-call by keyword; like a self-name call it needs the definition's
+         annotation to have an effect to compose *)
+      if defSig = nil then
+      begin err := 'RECURSE requires a stack-effect annotation'; Exit(False); end;
+      if not ComposeEffect(run, Instantiate(defSig), err) then Exit(False);
+      Inc(i);
+    end
     else if FindType(toks[i]) >= 0 then
     begin
       (* a type name is a value only as `TYPE NEW`: construct a zeroed instance *)

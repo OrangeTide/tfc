@@ -63,7 +63,7 @@ version.inc: VERSION
 
 # The engine lives in the tfcengine unit; tfc.pas is the thin CLI front end.
 # FPC compiles the used unit automatically. userlib.inc is included by the unit.
-tfc: tfc.pas tfcengine.pas userlib.inc version.inc
+tfc: tfc.pas tfcengine.pas tfctypes.pas userlib.inc version.inc
 	$(FPC) $(FPCFLAGS) tfc.pas
 
 # tfcengine1 is the frozen v1 engine snapshot; tfc1.pas is its front end. It is

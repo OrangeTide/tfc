@@ -1,7 +1,8 @@
-\ v2 engine smoke test. Exercises the core word set the typed v2 keeps, so it
-\ survives the word-stripping step. Each check prints "ok " on success and
-\ "BAD " on failure; run2.sh fails the build if any BAD, ERROR, or unknown word
-\ appears. This runs against the live (evolving) tfc, not the frozen tfc1.
+\ v2 engine smoke test. Every line is valid under the v2 static type gate: it
+\ uses only typed-core words, booleans come from comparisons (not truthy ints),
+\ and string joins use CONCAT (not +). It also runs on the engine runtime. Each
+\ check prints "ok " on success and "BAD " on failure; run2.sh fails the build
+\ on any BAD, ERROR, TYPE ERROR, or unknown word. Runs against the live tfc.
 
 : T? ( flag -- ) IF "ok " . ELSE "BAD " . THEN ;
 
@@ -19,23 +20,25 @@
 2.5 4.0 * 10.0 = T?
 9.0 3.0 / 3.0 = T?
 
-\ comparisons produce flags
+\ comparisons produce booleans; equality is polymorphic
 5 5 = T?
 2 3 < T?
 9 4 > T?
 5 5 <= T?
 5 5 >= T?
 5 6 <> T?
+"ab" "ab" = T?
+"ab" "cd" <> T?
 
 \ stack shuffles
-1 2 SWAP 1 = T?          \ top is 1 after swap of (1 2)
+1 2 SWAP 1 = T?
 1 2 DROP 1 = T?
 7 DUP = T?
-1 2 OVER 1 = T?          \ over copies the 1 to top
-1 2 3 ROT 1 = T?         \ rot brings deepest (1) to top
+1 2 OVER 1 = T?
+1 2 3 ROT 1 = T?
 1 2 NIP 2 = T?
 
-\ control flow (IF is compile-mode only, so exercise it inside a word)
+\ control flow lives inside a word (IF is compile-mode only)
 : CHOOSE ( flag -- n ) IF 11 ELSE 22 THEN ;
 5 3 > CHOOSE 11 = T?
 5 2 < CHOOSE 22 = T?
@@ -43,7 +46,7 @@
 \ colon definitions, loops, recursion
 : SQ ( n -- n ) DUP * ;
 6 SQ 36 = T?
-: WSUM ( n -- s ) 0 SWAP BEGIN DUP WHILE DUP >R + R> 1 - REPEAT DROP ;
+: WSUM ( n -- s ) 0 SWAP BEGIN DUP 0 > WHILE TUCK + SWAP 1 - REPEAT DROP ;
 5 WSUM 15 = T?
 : DSUM ( n -- s ) 0 SWAP 0 DO I + LOOP ;
 5 DSUM 10 = T?
@@ -52,13 +55,11 @@
 
 \ strings and conversions
 "abc" STRLEN 3 = T?
-"ab" "cd" + "abcd" = T?
+"ab" "cd" CONCAT "abcd" = T?
+"abcde" 2 3 SUBSTR "bcd" = T?
 5 >STR "5" = T?
-"42" >INT 42 = T?
-4 >REAL 2.0 2.0 * = T?
-
-\ return stack transfer
-10 >R R@ R> + 20 = T?
+5 >REAL 5.0 = T?
+2.9 >INT 2 = T?
 
 CR
 "V2-SMOKE-DONE" . CR

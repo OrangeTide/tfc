@@ -132,7 +132,7 @@ procedure TfcClearStack;
 implementation
 
 uses
-  SysUtils, Math;
+  SysUtils, Math, tfctypes;
 
 var
   (* Engine console output device, forwarded to TfcOnOutput or standard output.
@@ -501,6 +501,16 @@ var
   CompileBuffer: array[0..MAX_COMPILE_BUF - 1] of PWord;
   CompilePtr: Integer = 0;
   CompilingWordName: ShortString = '';
+
+  (* v2 static type gate. When enabled, user input is buffered a logical unit at
+     a time (a whole colon/method/object definition or one top-level phrase) and
+     run through the tfctypes checker before the engine compiles or executes it.
+     A type error rejects the unit. V2Accepted holds all source accepted so far
+     (the checker re-derives context from it each time); V2Pending is the unit
+     being accumulated across lines. The prelude and libraries bypass the gate. *)
+  V2GateEnabled: Boolean = False;
+  V2Accepted: AnsiString = '';
+  V2Pending: AnsiString = '';
 
   (* Branch and loop target cells hold a buffer index while compiling.
      At ; each listed cell is relocated to point into the final code array. *)
@@ -6641,6 +6651,12 @@ begin
   InitTargetDict;
   LoadPrelude;
   LoadUserLib;
+  (* The prelude and baked library load through ProcessLine above, bypassing the
+     gate (they are trusted and use words outside the typed core). Turn the gate
+     on now so user input is type-checked, and start with an empty context. *)
+  V2GateEnabled := True;
+  V2Accepted := '';
+  V2Pending := '';
   (* Remember the pristine state so ResetEngine can return to it. *)
   BaseForthHead := ForthWordList^.Head;
   BaseHeapPtr := HeapPtr;
@@ -6788,10 +6804,128 @@ begin
 end;
 
 (* Evaluate one line, reporting and recovering from any error. *)
+(* Strip a v1-style backslash line comment from a source line, so what reaches
+   the type checker is code only. A backslash counts as a comment only as its own
+   token (at the start or after whitespace) and not inside a string literal.
+   Parenthesised ( ... ) comments are left in place: the checker reads them, as a
+   stack-effect annotation after a definition name or a comment elsewhere. *)
+function V2StripComments(const Line: AnsiString): AnsiString;
+var i: Integer; inStr: Boolean;
+begin
+  Result := Line;
+  inStr := False;
+  i := 1;
+  while i <= Length(Line) do
+  begin
+    if Line[i] = '"' then inStr := not inStr
+    else if (Line[i] = '\') and not inStr and
+            ((i = 1) or (Line[i - 1] <= ' ')) then
+    begin
+      Result := Copy(Line, 1, i - 1);
+      Exit;
+    end;
+    Inc(i);
+  end;
+end;
+
+(* Net definition nesting of a source fragment: +1 for each colon, method, or
+   object opener, -1 for each closer. Zero means every definition started in the
+   fragment is also closed, so the buffered unit is complete and ready to check.
+   Quotation delimiters [: and ;] are balanced within a line and ignored. *)
+function V2DefDepth(const Src: AnsiString): Integer;
+var i, len: Integer; tok: ShortString; inStr: Boolean; u: ShortString;
+
+  procedure Account;
+  begin
+    if tok = '' then Exit;
+    u := UpperCase(tok);
+    if (tok = ':') or (u = 'M:') or (u = 'OBJECT') then Inc(Result)
+    else if (tok = ';') or (u = 'END-OBJECT') then
+      if Result > 0 then Dec(Result);
+    tok := '';
+  end;
+
+begin
+  Result := 0;
+  inStr := False;
+  len := Length(Src);
+  tok := '';
+  for i := 1 to len do
+  begin
+    if Src[i] = '"' then begin inStr := not inStr; tok := tok + Src[i]; end
+    else if (Src[i] <= ' ') and not inStr then Account
+    else tok := tok + Src[i];
+  end;
+  Account;
+end;
+
+(* Feed each line of the accepted unit to the engine in order, rebuilding any
+   compile state a multi-line definition needs. *)
+procedure V2RunPending;
+var rest, line: AnsiString; nl: Integer;
+begin
+  rest := V2Pending;
+  while rest <> '' do
+  begin
+    nl := Pos(#10, rest);
+    if nl = 0 then begin line := rest; rest := ''; end
+    else begin line := Copy(rest, 1, nl - 1); rest := Copy(rest, nl + 1, Length(rest)); end;
+    if Trim(line) <> '' then ProcessLine(line);
+  end;
+end;
+
+(* Run one line of user input, protected. With the v2 gate on, lines are
+   buffered a logical unit at a time and type-checked before the engine runs
+   them; a type error rejects the unit. With the gate off this is the plain v1
+   path: process the line and contain any runtime error. *)
 function RunProtected(const Code: String): TRunResult;
 var
   SavedDSP: Integer;
+  stripped, eff, errmsg: AnsiString;
 begin
+  if V2GateEnabled then
+  begin
+    stripped := V2StripComments(Code);
+    if (Trim(stripped) = '') and (Trim(V2Pending) = '') then Exit(rrOk);
+    if V2Pending = '' then V2Pending := stripped
+    else V2Pending := V2Pending + #10 + stripped;
+
+    (* still inside a definition: keep gathering lines, run nothing yet *)
+    if V2DefDepth(V2Pending) > 0 then Exit(rrOk);
+
+    (* a complete unit: type-check it with all prior source as context *)
+    if Trim(V2Pending) <> '' then
+      if not CheckProgram(V2Accepted + #10 + V2Pending, eff, errmsg) then
+      begin
+        WriteLn(EngineOut, 'TYPE ERROR: ', errmsg);
+        V2Pending := '';
+        Exit(rrError);
+      end;
+
+    (* accepted: run it, then fold it into the accumulated context *)
+    SavedDSP := DSP;
+    Result := rrOk;
+    try
+      V2RunPending;
+      if Trim(V2Pending) <> '' then V2Accepted := V2Accepted + #10 + V2Pending;
+    except
+      on E: EUnknownWord do
+      begin
+        WriteLn(EngineOut, 'ERROR: ', E.Message);
+        ResetAfterError(SavedDSP);
+        Result := rrUnknownWord;
+      end;
+      on E: Exception do
+      begin
+        WriteLn(EngineOut, 'ERROR: ', E.Message);
+        ResetAfterError(SavedDSP);
+        Result := rrError;
+      end;
+    end;
+    V2Pending := '';
+    Exit(Result);
+  end;
+
   SavedDSP := DSP;
   Result := rrOk;
   try
@@ -6975,8 +7109,11 @@ var
   tw, tnxt: PTargetWord;
 begin
   (* Transient state: stacks, compile buffers, locals, quotations, and the
-     target and object compile flags. *)
+     target and object compile flags. Also drop the type gate's context so it
+     matches the dictionary being reset to pristine. *)
   ResetAfterError(0);
+  V2Accepted := '';
+  V2Pending := '';
   CompilePtr := 0;
   BranchFixupCount := 0;
   CompMethodType := -1;

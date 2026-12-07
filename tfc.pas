@@ -23,7 +23,7 @@ const
      language milestone (v1 dynamic, v2 static) is a separate axis and stays a
      literal here, since it tracks the language, not a release. *)
   {$I version.inc}
-  TFC_LANG = 'v1';
+  TFC_LANG = 'v2';
   TFC_VERSION = 'tfc (Typed Forth Calculator) ' + TFC_RELEASE +
                 ' (language ' + TFC_LANG + ')';
 

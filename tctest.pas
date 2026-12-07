@@ -100,6 +100,10 @@ begin
      is step 3, so this recurses unconditionally, which the checker types fine) *)
   Ok('rec-annot',   ': CD ( Int -- Int ) 1 - CD ; CD', '( R Int -- R Int )');
   Bad('rec-noannot',': LOOP1 DUP LOOP1 ;');   (* self-call without annotation *)
+  (* RECURSE keyword is a self-call; it needs the annotation the same way *)
+  Ok('recurse-kw',  ': FAC ( Int -- Int ) DUP 1 > IF DUP 1 - RECURSE * THEN ; 5 FAC',
+                    '( R -- R Int )');
+  Bad('recurse-noannot',': R1 DUP RECURSE ;');
 
   (* a later definition shadows; unknown still caught inside a body *)
   Bad('body-unknown',': BADBODY NOPE ;');
