@@ -726,10 +726,10 @@ Progress:
   core, so they are unreachable in v2 source. Deferred runtime-representation
   refinements: collapsing `ftDouble` and adding a runtime `ftBool` (booleans are
   type-checked as a distinct type but erased to integer flags at runtime).
-  Known limitations: the accepted-source
-  context is re-checked in full on each unit (quadratic over a long session), and
-  a runtime error after a unit type-checks can desync the checker's stack model
-  from the engine's.
+  Known limitation at the time: the accepted-source context is re-checked in
+  full on each unit (quadratic over a long session). A second one, a
+  runtime-error desync between the checker's model and the engine's stack, was
+  closed later (see the rollback note below).
 - **Memory and defining words added to the typed core.** A parametric `Addr a`
   term joins the type language, unified by its element type. Typed dereference
   `@ ( (Addr a) -- a )` and `! ( a (Addr a) -- )`, plus `+!` `C@` `C!` `F@` `F!`
@@ -897,6 +897,22 @@ Progress:
   (narrow accept, narrowed-call reject on input, output, and merged-variable
   forms, and genuine polymorphism preserved); one torture test's annotation was
   corrected where it had relied on the hole.
+- **Runtime-error desync closed (whole-unit rollback).** When a unit
+  type-checked and then faulted at runtime, `RunProtected` called
+  `ResetAfterError(SavedDSP)`, which restored the stack depth to the pre-unit
+  value. But a unit that consumed prior stack items before faulting had already
+  freed those slots, so raising the depth back to `SavedDSP` exposed stale or
+  freed values: the engine held the right depth with garbage contents, diverging
+  from the checker, which re-derives its model from `V2Accepted` and never added
+  the failed unit. The gated path now snapshots the data stack (strings cloned)
+  before running a unit; on a fault it frees whatever is live and reinstalls the
+  snapshot, rolling the unit back whole so the engine matches the checker
+  exactly. The checker side already excluded the failed unit, so no change was
+  needed there. Guarded by `tests/faults.sh` (run by `make check`): a consuming
+  fault, a string fault (so a use-after-free would surface), and a push-only
+  fault all leave the prior stack intact.
+
+Deferred runtime-change candidates (need engine work, not just the checker):
 - **Alias-safe loop index.** tfc's `I`/`J` read a fixed return-stack slot
   (`OpI` returns `RStack[RSP]`), so a user `>R` inside a loop aliases the index
   (`3 0 DO 99 >R I . R> DROP LOOP` prints `99 99 99`). The checker currently

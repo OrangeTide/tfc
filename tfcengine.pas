@@ -7016,8 +7016,23 @@ end;
    path: process the line and contain any runtime error. *)
 function RunProtected(const Code: String): TRunResult;
 var
-  SavedDSP: Integer;
+  SavedDSP, snapIdx: Integer;
+  snap: array of TForthValue;
   stripped, eff, errmsg: AnsiString;
+
+  (* Roll the data stack back to the snapshot taken before the unit ran. A unit
+     that consumed prior items before faulting leaves those slots freed, so
+     simply restoring the depth would expose stale values; instead free whatever
+     is live now and reinstall the cloned snapshot, so the engine matches the
+     checker, which excludes the failed unit. *)
+  procedure RollbackStack;
+  var k: Integer;
+  begin
+    while DSP > 0 do begin FreeValue(DStack[DSP]); Dec(DSP); end;
+    for k := 0 to High(snap) do DStack[k + 1] := snap[k];
+    DSP := Length(snap);
+  end;
+
 begin
   if V2GateEnabled then
   begin
@@ -7038,23 +7053,30 @@ begin
         Exit(rrError);
       end;
 
-    (* accepted: run it, then fold it into the accumulated context *)
+    (* accepted: snapshot the stack, run it, then fold it into the context. On a
+       runtime fault the unit is rolled back whole, so the engine stays in step
+       with the checker (which never added the failed unit to its context). *)
     SavedDSP := DSP;
+    SetLength(snap, SavedDSP);
+    for snapIdx := 1 to SavedDSP do snap[snapIdx - 1] := CloneValue(DStack[snapIdx]);
     Result := rrOk;
     try
       V2RunPending;
       if Trim(V2Pending) <> '' then V2Accepted := V2Accepted + #10 + V2Pending;
+      for snapIdx := 0 to High(snap) do FreeValue(snap[snapIdx]);   (* success: snapshot unused *)
     except
       on E: EUnknownWord do
       begin
         WriteLn(EngineOut, 'ERROR: ', E.Message);
-        ResetAfterError(SavedDSP);
+        RollbackStack;
+        ResetAfterError(DSP);
         Result := rrUnknownWord;
       end;
       on E: Exception do
       begin
         WriteLn(EngineOut, 'ERROR: ', E.Message);
-        ResetAfterError(SavedDSP);
+        RollbackStack;
+        ResetAfterError(DSP);
         Result := rrError;
       end;
     end;

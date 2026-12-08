@@ -83,6 +83,7 @@ tctest: tctest.pas tfctypes.pas
 check: tfc tfc1 tctest
 	@TFC=./tfc1 sh tests/run.sh
 	@TFC=./tfc sh tests/run2.sh
+	@TFC=./tfc sh tests/faults.sh
 	@./tctest
 
 # Baked-library path (make tfc LIB=...). Separate from check because it rebuilds

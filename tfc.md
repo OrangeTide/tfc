@@ -48,10 +48,11 @@ script when it is piped or redirected (no banner or prompts).
 
 Exit status is 1 if a file is missing or an evaluated file or snippet raises an
 error, 2 for a bad option, and 0 otherwise. At an interactive terminal, errors
-are reported and the session continues. A script, whether a file argument or
-piped on standard input, recovers from ordinary errors but aborts on a type
-error or an unknown word, so a typo fails the run with status 1 instead of being
-skipped.
+are reported and the session continues. When a phrase or definition faults at
+run time, it is rolled back whole, so the data stack is left exactly as it was
+before the phrase. A script, whether a file argument or piped on standard input,
+recovers from ordinary errors but aborts on a type error or an unknown word, so
+a typo fails the run with status 1 instead of being skipped.
 
 The REPL prompts with `ok>` when interpreting and `compiling>` while a
 definition is open. Type `BYE` to quit, or send end of input (Ctrl-D).
