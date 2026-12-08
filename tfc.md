@@ -1,18 +1,25 @@
 # tfc: Typed Forth Calculator
 
-tfc is a dynamically typed, dual-stack, direct-threaded Forth interpreter with
-a cross-compiling metacompiler and a lightweight object system. Values carry a
-runtime type tag, arithmetic promotes across numeric types, and definitions are
-compiled to a threaded code array.
+tfc is a statically typed, dual-stack, direct-threaded Forth interpreter in Free
+Pascal. Every definition and every top-level phrase is checked by a
+stack-effect type system before it runs: the checker infers each word's effect,
+rejects a program whose stacks do not line up, and only then lets the engine
+compile and run it. Values still carry a runtime tag, but types are known ahead
+of time, so a type error is reported with `TYPE ERROR` instead of surfacing at
+runtime.
 
-This manual documents the language as it is (v1). A statically typed successor
-is designed separately in [V2-SPEC.md](V2-SPEC.md); v1 stays dynamic.
+This manual documents the language as the type gate accepts it (v2). The
+original dynamic language (v1) is frozen and documented in the project history;
+the v2 design and its progress are tracked in
+[V2-SPEC.md](V2-SPEC.md). Some engine features that predate the type system are
+not yet part of the typed core, so they are not reachable from v2 source; the
+last section lists them.
 
 ## Building and running
 
 ```
 make tfc          # build the interpreter (fpc)
-make check        # build and run the torture test suite
+make check        # build and run the test suites
 ./tfc             # start the REPL
 ./tfc file.fth    # run a script file, then exit
 ./tfc < file.fth  # run a script from standard input
@@ -42,19 +49,455 @@ script when it is piped or redirected (no banner or prompts).
 Exit status is 1 if a file is missing or an evaluated file or snippet raises an
 error, 2 for a bad option, and 0 otherwise. At an interactive terminal, errors
 are reported and the session continues. A script, whether a file argument or
-piped on standard input, recovers from ordinary errors but aborts on an unknown
-word, so a typo fails the run with status 1 instead of being skipped. The
-`INCLUDE` word is stricter: it stops on any error.
+piped on standard input, recovers from ordinary errors but aborts on a type
+error or an unknown word, so a typo fails the run with status 1 instead of being
+skipped.
 
 The REPL prompts with `ok>` when interpreting and `compiling>` while a
-definition is open. Type `BYE` to quit, or send end of input (Ctrl-D). Load a
-file from inside a session with `"path" INCLUDE`.
+definition is open. Type `BYE` to quit, or send end of input (Ctrl-D).
 
 A line is split into whitespace-separated tokens, with double-quoted strings
 kept whole. Comments: `\` runs to end of line, and `( ... )` is an inline
-comment.
+comment. A stack-effect comment `( before -- after )` on a definition is read by
+the type checker, not skipped (see Defining words).
 
-### Bundling a custom tfc
+## The type gate
+
+Every unit of source, a whole colon definition or one top-level phrase, is run
+through the checker before the engine sees it. The checker tracks the type of
+each stack item as a program composes word by word, so it catches a mismatch
+before anything executes:
+
+```
+2 "x" +        \ TYPE ERROR: + mixes Int and String ... (nothing runs)
+: BAD DUP ;    \ fine on its own: ( a -- a a )
+3 TRUE +       \ TYPE ERROR: there is no TRUE; booleans come from comparisons
+```
+
+The gate accepts only the typed core described in this manual. A word outside
+it, such as a v1 runtime word that was never typed, is reported as an unknown
+word and the unit is rejected. The built-in prelude and any baked-in library
+load through a path that bypasses the gate, so they may use the full engine; it
+is user input, from files, `-e`, or the REPL, that is checked.
+
+Numeric types do not promote implicitly. Mixing `Int` and `Real` in one
+operation is an error; convert explicitly with `>REAL` or `>INT`.
+
+## Values and types
+
+The checker works with four value types:
+
+- `Int`: a signed integer. Literals like `42` and `-7`.
+- `Real`: a double-precision float. Literals with a decimal point, such as `2.5`.
+- `Bool`: a truth value, produced by comparisons. It has no literal; there is no
+  `TRUE` or `FALSE` word. At runtime a true flag prints as `-1` and false as `0`.
+- `String`: text. Literals in double quotes, such as `"hello"`.
+
+Two more types appear in effects but have no literal syntax: `(Addr a)`, an
+address into the byte heap whose cell holds an `a` (see Memory), and an object
+type named by an `OBJECT` declaration (see Objects). A quotation has the type of
+its own stack effect (see Quotations).
+
+## Stacks and stack effects
+
+tfc has a data stack, where values live, and a return stack, used for return
+addresses and for explicit transfers with `>R`/`R>`/`R@`.
+
+A stack effect is written `( before -- after )`, with the top of stack on the
+right. The checker is row-polymorphic: an effect names only the items a word
+touches, and the untouched rest of the stack carries through. So `DUP` is
+`( a -- a a )` for any one type `a`, and it composes over whatever sits below.
+
+## Arithmetic and comparison
+
+```
++   ( a a -- a )       add; a is Int or Real (both sides the same)
+-   ( a a -- a )
+*   ( a a -- a )
+/   ( a a -- a )
+MOD ( Int Int -- Int )
+```
+
+The four arithmetic operators are overloaded on `Int` and `Real`, resolved from
+the operand types. Both operands must be the same numeric type.
+
+```
+=   ( a a -- Bool )    equal; works on any one type, both sides the same
+<>  ( a a -- Bool )    not equal
+<   ( a a -- Bool )    less than
+>   ( a a -- Bool )
+<=  ( a a -- Bool )
+>=  ( a a -- Bool )
+```
+
+`=` and `<>` are polymorphic over any single type. The ordering comparisons take
+the numeric types. Every comparison yields a `Bool`, which is what `IF` and the
+loop conditionals consume.
+
+```
+ABS ( Int -- Int )     MIN ( Int Int -- Int )   MAX ( Int Int -- Int )
+```
+
+### Conversions
+
+```
+>REAL ( Int -- Real )     widen an integer to a real
+>INT  ( Real -- Int )     truncate a real to an integer
+>STR  ( a -- String )     the string form of any one value
+```
+
+```
+2 3 + .          \ 5
+2.5 4.0 * .      \ 10.0000
+5 >REAL 2.0 * .  \ 10.0000
+2 3 < .          \ -1   (a true Bool)
+```
+
+## Stack manipulation
+
+```
+DUP  ( a -- a a )
+DROP ( a -- )
+SWAP ( a b -- b a )
+OVER ( a b -- a b a )
+ROT  ( a b c -- b c a )
+-ROT ( a b c -- c a b )
+NIP  ( a b -- b )
+TUCK ( a b -- b a b )
+2DUP ( a b -- a b a b )
+2DROP ( a b -- )
+```
+
+## Strings
+
+```
+STRLEN ( String -- Int )
+CONCAT ( String String -- String )   join two strings
+SUBSTR ( String Int Int -- String )  substring; start then length, start is 1-based
+```
+
+String joining uses `CONCAT`; `+` does not join strings in v2.
+
+```
+"ab" "cd" CONCAT .        \ abcd
+"abcde" 2 3 SUBSTR .      \ bcd
+"hello" STRLEN .          \ 5
+```
+
+## Printing
+
+```
+.  ( a -- )    print one value, followed by a space
+CR ( -- )      print a newline
+```
+
+`.` prints any single value and consumes it. A `Bool` prints as `-1` or `0`, a
+`Real` with a fixed number of decimals.
+
+## Defining words
+
+```
+: NAME ( effect ) ... ;
+```
+
+`:` begins a definition and `;` ends it. Inside a definition, numbers and words
+are compiled rather than run. The checker infers the definition's effect from
+its body:
+
+```
+: SQUARE DUP * ;
+5 SQUARE .        \ 25
+```
+
+A stack-effect comment is optional for a straight-line word, where the effect is
+inferred. It is required when the body calls itself with `RECURSE`, because the
+checker needs a declared effect to compose the self-call against. When a comment
+is present, the checker also verifies the body matches it.
+
+```
+: FACT ( Int -- Int ) DUP 1 > IF DUP 1 - RECURSE * THEN ;
+5 FACT .          \ 120
+```
+
+The word's own name is not visible inside its body, so a redefinition can still
+refer to the previous word of that name; recursion goes through `RECURSE`.
+
+## Constants and values
+
+`CONSTANT` names a fixed value. `VALUE` names a value that `TO` can change. Each
+takes the type of the value it is given.
+
+```
+42 CONSTANT ANSWER
+ANSWER .              \ 42
+
+0 VALUE COUNTER
+5 TO COUNTER
+COUNTER .             \ 5
+: BUMP COUNTER 1 + TO COUNTER ;
+BUMP BUMP COUNTER .   \ 7
+```
+
+`TO` works at the top level and inside a definition, and is rejected on a word
+that is not a `VALUE`. `CONSTANT` and `VALUE` read their value from the stack, so
+they run outside a definition.
+
+## Control flow
+
+The control-flow words are compile-mode constructs, so they live inside a
+definition. Each branch of a conditional, and each loop body, must agree on the
+stack so the effect is well defined whichever way control goes.
+
+Conditionals. `IF` consumes a `Bool`:
+
+```
+: CHOOSE ( Bool -- Int ) IF 11 ELSE 22 THEN ;
+: POS? ( Int -- Int ) DUP 0 < IF 0 SWAP - THEN ;   \ negate if negative
+```
+
+Both arms of an `IF`/`ELSE`/`THEN` must leave the same stack. A single-armed
+`IF`/`THEN` must leave the stack unchanged on the path that skips it.
+
+Pre-test loop. `BEGIN` marks the top, `WHILE` consumes a `Bool` and exits when it
+is false, and `REPEAT` jumps back to `BEGIN`:
+
+```
+: WSUM ( Int -- Int ) 0 SWAP BEGIN DUP 0 > WHILE TUCK + SWAP 1 - REPEAT DROP ;
+5 WSUM .          \ 15
+```
+
+Counted loop. `DO` takes `( limit start -- )`; `LOOP` increments the index until
+it reaches the limit. `I` is the innermost index and `J` the next one out, each
+an `Int`:
+
+```
+: DSUM ( Int -- Int ) 0 SWAP 0 DO I + LOOP ;
+5 DSUM .          \ 10  (0+1+2+3+4)
+```
+
+`I` and `J` may not be used while items sit on the return stack, because they
+read a fixed return-stack slot at runtime and would alias a stashed value (see
+Return stack).
+
+## Locals (named arguments)
+
+A `{ ... }` list at the head of a definition binds the top data items to names,
+right to left, so the last name takes the top. A name reads its bound value and
+shadows any dictionary word of the same name. Locals are read-only and
+frame-scoped: they live only within the one definition and are gone at `;`.
+
+```
+: AVG { a b } a b + 2 / ;
+10 20 AVG .       \ 15
+```
+
+The checker infers a local's type from what is bound to it, and an annotation
+fixes it. A local may be read from inside a quotation while the defining word's
+frame is live.
+
+## Quotations
+
+`[: ... ;]` compiles an anonymous body and leaves a value with that body's stack
+effect, for use with `EXECUTE` and higher-order words. The checker types a
+quotation by its effect, and `EXECUTE` requires the quotation's input to match
+the stack beneath it.
+
+```
+: APPLY EXECUTE ;            \ ( Int (Int -- Int) -- Int ), inferred
+5 [: 2 + ;] APPLY .          \ 7
+```
+
+A stack-effect annotation cannot itself name a quotation type, because its inner
+`--` would read as a second arrow, so leave such a word's effect to inference.
+
+A quotation gets its own return stack and must leave it balanced. It may contain
+control flow and may read an enclosing local while that frame is live.
+
+## Return stack
+
+`>R` moves the data-stack top to the return stack, `R>` moves it back, and `R@`
+copies it without removing it. The checker tracks the type stashed by each `>R`,
+so the value comes back with its exact type:
+
+```
+: NIPMID ( a b c -- a c ) >R DROP R> ;
+1 2 3 NIPMID . .         \ 3 1
+```
+
+The return stack is scratch space within a single definition, quotation, or
+top-level phrase. It must be empty at each of those boundaries, both arms of an
+`IF` must leave it the same, and a loop body must leave it unchanged. It may stay
+non-empty across a control structure, as in `>R ... DO ... LOOP ... R>`. `R>` or
+`R@` on an empty return stack is an error, and `I`/`J` are rejected while it is
+non-empty.
+
+## Memory
+
+Addresses are typed as `(Addr a)`: fetching yields an `a`, storing takes one.
+Address arithmetic is byte-granular, matching the runtime.
+
+```
+@     ( (Addr a) -- a )       fetch a cell of the stored type
+!     ( a (Addr a) -- )       store a cell
++!    ( Int (Addr Int) -- )   add to an integer cell
+C@    ( (Addr a) -- Int )     fetch a byte
+C!    ( Int (Addr a) -- )     store a byte
+F@    ( (Addr a) -- Real )    fetch an 8-byte real
+F!    ( Real (Addr a) -- )    store an 8-byte real
+CELLS ( Int -- Int )          bytes in n cells (a cell is 4 bytes)
+CELL+ ( (Addr a) -- (Addr a) ) advance one cell
+```
+
+`+` and `-` do byte address arithmetic: an address plus or minus an `Int` is an
+address, and one address minus another of the same element type is the `Int`
+byte distance.
+
+### Heap variables
+
+`VARIABLE` names a cell whose word pushes its address, type `( -- (Addr Int) )`.
+`BUFFER:` reserves a block of bytes and names its address.
+
+```
+VARIABLE COUNTER
+42 COUNTER !
+5 COUNTER +!
+COUNTER @ .           \ 47
+
+8 BUFFER: SCRATCH     \ 8 bytes; SCRATCH pushes its address
+2.5 SCRATCH F!
+SCRATCH F@ .          \ 2.5000
+```
+
+### CREATE, DOES>, and data-space commas
+
+`CREATE <name>` makes a word that pushes its data-space address. `,` appends a
+cell there and `C,` appends a byte, so `CREATE` builds tables; `ALLOT` reserves
+space.
+
+```
+CREATE PRIMES 2 , 3 , 5 , 7 , 11 ,
+PRIMES 2 CELLS + @ .                 \ 5
+```
+
+`DOES>`, inside a definition, gives the created word a run-time behavior. The
+code before `DOES>` runs when the defining word is used and does the `CREATE`;
+the code after runs each time a created word is used, with its data address
+already on the stack. The checker infers the created word's effect from the
+`DOES>` part:
+
+```
+: MYCONST CREATE , DOES> @ ;          \ makes ( -- Int ) words
+42 MYCONST THE-ANSWER
+THE-ANSWER .                          \ 42
+
+: ARR CREATE CELLS ALLOT DOES> SWAP CELLS + ;   \ makes ( Int -- (Addr Int) )
+5 ARR SCORES
+99 2 SCORES !
+2 SCORES @ .                          \ 99
+```
+
+## Objects
+
+An object is a first-class handle on the stack, held in a value-cell store, so a
+field may hold any type. A type is nominal: it has a name, typed fields, and
+methods that dispatch on the receiver type. By convention a method or accessor
+is named with a leading dot.
+
+### Defining a type
+
+A type lists its fields, each with its own type in a `( Type )` group:
+
+```
+OBJECT POINT
+  FIELD .X ( Int )     \ getter .X ( obj -- Int ), setter .X! ( Int obj -- )
+  FIELD .Y ( Int )
+END-OBJECT
+```
+
+`POINT` becomes a word that pushes the type, consumed by `NEW`. Each field
+generates a getter `.sel` and a setter `.sel!`, both consuming the receiver.
+
+### Methods
+
+`M: TYPE .selector ... ;` attaches a method, defined after `END-OBJECT`. The
+receiver arrives on top of the stack; bind it with a local, usually `{ self }`.
+There is no `SELF` word.
+
+```
+M: POINT .area { self } self .X self .Y * ;
+
+POINT NEW
+3 OVER .X!
+4 OVER .Y!
+DUP .area .         \ 12
+```
+
+A selector consumes its receiver and dispatches at compile time on the static
+object type on top of the stack. A receiver that is not a known object type is a
+type error.
+
+### Construction
+
+`NEW` makes a zeroed instance. If the type defines `.init`, `NEW` runs it, so a
+constructor can take arguments and set fields. By convention `.init` ends with
+the receiver so it returns the new object.
+
+```
+OBJECT CIRCLE
+  FIELD .R ( Int )
+END-OBJECT
+M: CIRCLE .init { r self } r self .R! self ;
+M: CIRCLE .area { self } self .R self .R * ;
+5 CIRCLE NEW .area .      \ 25
+```
+
+### Inheritance
+
+`OBJECT CHILD EXTENDS PARENT ...` derives a type. The child's fields follow the
+parent's, so inherited getters and methods work on a child handle. A method
+defined on the child with a selector the parent also has overrides it.
+
+```
+OBJECT POINT3 EXTENDS POINT
+  FIELD .Z ( Int )
+END-OBJECT
+POINT3 NEW 7 OVER .Y! DUP .Y .       \ 7, an inherited field
+```
+
+A method that returns its receiver reports the type it was called on, not the
+type it was defined on. So an inherited `Self`-returning `.init` yields the
+child, and child-only selectors stay usable on the result:
+
+```
+OBJECT BASE
+  FIELD .A ( Int )
+END-OBJECT
+M: BASE .init { v self } v self .A! self ;
+OBJECT SUB EXTENDS BASE
+  FIELD .B ( Int )
+END-OBJECT
+5 SUB NEW 9 OVER .B! DUP .A . .B .   \ 5 9  (.A set by the inherited .init)
+```
+
+### SUPER
+
+`SUPER .selector` calls the parent type's method on the current receiver,
+bypassing this type's override. It is valid only inside a method body and binds
+statically to the parent of the type being defined, not the receiver's runtime
+type, so a child method can extend the parent's behavior without recursing into
+itself. The common use is a child `.init` chaining to the parent's.
+
+```
+M: SUB .init { v self } v self SUPER .init 7 SWAP .B! self ;
+5 SUB NEW DUP .A . .B .              \ 5 7  (parent .init set .A, then .B=7)
+```
+
+### Sealing
+
+A type is open by default, so methods may be attached at any time. `SEALED TYPE`
+closes it, after which `M:` on that type is rejected.
+
+## Bundling a custom tfc
 
 To ship a tfc that boots with your own library of words, bake a Forth source
 file into the binary at build time:
@@ -65,13 +508,16 @@ make tfc                   # vanilla tfc
 ```
 
 The library is compiled at startup right after the built-in prelude, so its
-words are defined before any file, `-e` snippet, or REPL input runs. The source
-stays part of the binary, with no runtime file dependency. To return to a
-vanilla build, run `make clean` (which removes the generated include), then
-`make tfc`. A library line longer than 255 characters is truncated, so keep
-source lines within that; it is the same limit the prelude uses.
+words are defined before any file, `-e` snippet, or REPL input runs. A baked
+library loads through the prelude path, so it is not run through the type gate
+and may use the full engine; the words it defines are then callable from gated
+v2 source. The source stays part of the binary, with no runtime file dependency.
+To return to a vanilla build, run `make clean` (which removes the generated
+include), then `make tfc`. A library line longer than 255 characters is
+truncated, so keep source lines within that; it is the same limit the prelude
+uses.
 
-### Embedding the engine
+## Embedding the engine
 
 The interpreter is a reusable Free Pascal unit, `tfcengine` (`tfcengine.pas`);
 `tfc.pas` is a thin command-line front end that embeds it. A larger Pascal
@@ -81,16 +527,17 @@ program can do the same:
 uses tfcengine;
 begin
   InitEngine;                 { build dictionary, heap, prelude, baked library }
-  RunProtected('2 3 + .');    { evaluate a line; errors are contained, not fatal }
+  RunProtected('2 3 + .');    { gate, then evaluate a line; errors are contained }
 end.
 ```
 
-The engine raises exceptions rather than calling `Halt`, so the host keeps
-control of its own lifecycle. `RunScriptStream` and `RunScriptFile` run whole
-scripts. `Eval` runs a multi-line source string with errors contained (returning
-a result code, stopping at the first error), and `LoadSource` loads a block of
-source, raising on the first error with its line number (and resetting to a
-clean top-level state) for a host that wants exceptions.
+`RunProtected` runs a line through the type gate and then the engine, with
+errors contained rather than fatal. The engine raises exceptions rather than
+calling `Halt`, so the host keeps control of its own lifecycle.
+`RunScriptStream` and `RunScriptFile` run whole scripts. `Eval` runs a
+multi-line source string with errors contained, stopping at the first error, and
+`LoadSource` loads a block of source, raising on the first error with its line
+number for a host that wants exceptions.
 
 `ResetEngine` returns the engine to its freshly-initialized state, dropping every
 user definition so a long-running host can start a clean session; the built-in
@@ -112,19 +559,11 @@ begin
 end.
 ```
 
-Supply input the same way: assign the `TfcOnInput` hook and the REPL loop (run
-with prompts) and the block editors take each line from it, returning `False` to
-end input. A host can then drive an interactive session with no stream at all.
-You can also supply input without a hook by calling `RunProtected` per line, or
-`RunScriptStream` with your own text stream. File reads (`INCLUDE`, loading a
-block file) always read the file and ignore the hook.
-
-```pascal
-function Feed(out Line: AnsiString): Boolean; { return next line, False to stop }
-...
-  TfcOnInput := @Feed;
-  RunScriptStream(Input, True);  { REPL loop, but lines come from Feed }
-```
+Supply input the same way: assign the `TfcOnInput` hook and the REPL loop and the
+block editors take each line from it, returning `False` to end input. A host can
+then drive an interactive session with no stream at all. You can also supply
+input without a hook by calling `RunProtected` per line, or `RunScriptStream`
+with your own text stream.
 
 A host can also run a word by name and exchange values with the stack directly,
 without a line of source. `ExecuteWord` runs a word (returning `False` for an
@@ -142,737 +581,48 @@ begin
 end.
 ```
 
-### Saving a session image
-
-`SAVE-IMAGE` writes the current session (every word you have defined since
-startup, plus the byte heap they use) to a binary file, and `LOAD-IMAGE` reads
-one back. `LOAD-IMAGE` starts from a clean engine, so loading an image is like
-restarting tfc with those definitions already present.
-
-```
-: SQUARE DUP * ;
-42 CONSTANT ANSWER
-SAVE-IMAGE work.tfi        \ or:  "work.tfi" SAVE-IMAGE
-
-\ later, in a fresh tfc:
-LOAD-IMAGE work.tfi
-7 SQUARE .                 \ 49
-```
-
-An image is tied to the exact tfc build that wrote it (a fingerprint of the
-base dictionary is stored and checked), so an image from a different build, or
-a file that is not a tfc image, is rejected. The header is checked before
-anything is loaded, so a bad file leaves your current session untouched.
-
-The image covers colon definitions, `CONSTANT`, `VALUE`, `DEFER`, `VARIABLE`,
-`BUFFER:`, and plain `CREATE` data. It does not yet cover quotations and
-execution-token literals, `CREATE ... DOES>` words, the object system, or user
-vocabularies. `SAVE-IMAGE` detects any of these up front and stops with a
-message naming the word, without writing a partial file, so an image is always
-complete or absent, never half-faithful.
-
-A host gets the same two operations as the `SaveImage` and `LoadImage`
-procedures on the unit.
-
-## Values and types
-
-Every stack item is a tagged value. The types are:
-
-- Integer: a 32-bit signed integer. Literals like `42` and `-7`.
-- Double: a 64-bit integer. A literal outside the 32-bit range, such as
-  `5000000000`, becomes a Double automatically.
-- Real: a double-precision float. Literals with a decimal point, such as `2.5`.
-- String: text. Literals in double quotes, such as `"hello"`.
-- DataAddr: an address into the byte heap, produced by `HERE`, `ALLOC`, a
-  `VARIABLE`, and similar.
-- CodeAddr: an execution token, produced by `'` and `[: ... ;]`.
-- Object: a handle to an instance in the object store, produced by `NEW`.
-
-Comparisons and logical results use Forth flags: true is `-1`, false is `0`.
-For branching, a value is false when it is zero, an empty string, a nil
-address, or a zero data address, and true otherwise.
-
-### Numeric promotion
-
-Mixed arithmetic promotes to the wider type by rank: Integer is narrower than
-Double, which is narrower than Real. For example `5 2.0 *` yields the Real
-`10.0`, and `5000000000 2 *` yields a Double.
-
-## Stacks
-
-tfc has a data stack (where values live) and a return stack (used by the engine
-for return addresses, loop control, and explicit transfers).
-
-Stack effect comments are written `( before -- after )`, top of stack on the
-right.
-
-## Arithmetic and comparison
-
-```
-+  ( a b -- a+b )      add, or string concatenation when either side is a string
--  ( a b -- a-b )
-*  ( a b -- a*b )
-/  ( a b -- a/b )
-MOD ( a b -- a%b )
-=  ( a b -- flag )     equal (works across types; unlike types compare unequal)
-<  ( a b -- flag )     less than
->  ( a b -- flag )     greater than
-LSHIFT ( x n -- x<<n ) shift left by n bits
-RSHIFT ( x n -- x>>n ) shift right by n bits, zero-filled (logical)
-```
-
-From the prelude:
-
-```
-ABS ( n -- |n| )       MIN ( a b -- min )     MAX ( a b -- max )
-2* ( n -- n*2 )        2/ ( n -- n/2 )
-```
-
-`"val=" 42 +` gives `"val=42"`, and `"x" "y" +` gives `"xy"`.
-
-Higher math, all producing Real:
-
-```
-SIN  ( n -- r )
-COS  ( n -- r )
-SQRT ( n -- r )
-POW  ( base exp -- r )
-```
-
-## Stack manipulation
-
-Primitives:
-
-```
-DROP ( a -- )
-DUP  ( a -- a a )
-SWAP ( a b -- b a )
-OVER ( a b -- a b a )
-PICK ( ... n -- ... x )   copy the item n deep, 0-based ( 0 PICK = DUP )
-ROLL ( ... n -- ... x )   rotate the item n deep to the top ( 1 ROLL = SWAP )
->R   ( a -- )             move to the return stack
-R>   ( -- a )             move back from the return stack
-R@   ( -- a )             copy the top of the return stack
-```
-
-From the prelude (defined in Forth, loaded at startup):
-
-```
-NIP ( a b -- b )        TUCK ( a b -- b a b )     2DROP ( a b -- )
-2DUP ( a b -- a b a b )  ROT ( a b c -- b c a )    -ROT ( a b c -- c a b )
-NEGATE ( n -- -n )       1+ ( n -- n+1 )           1- ( n -- n-1 )
-0= ( n -- flag )         0< ( n -- flag )          0> ( n -- flag )
-<> ( a b -- flag )       <= ( a b -- flag )        >= ( a b -- flag )
-?DUP ( n -- n n | 0 )    duplicate only if non-zero
-```
-
-## Strings
-
-```
-STRLEN ( s -- n )
-CONCAT ( a b -- ab )
-SUBSTR ( s start len -- sub )   start is 1-based
->STR  ( x -- s )   convert a value to its string form (in the current base)
->INT  ( s -- n )   parse an integer in the current base (0 if unparseable)
->REAL ( s -- r )   parse a real (always decimal)
-```
-
-## Printing and inspection
-
-```
-.      ( x -- )    print a value followed by a space
-CR     ( -- )      print a newline
-.S     ( -- )      print the data stack as <depth> then each value
-DEPTH  ( -- n )    the number of items on the data stack
-.TYPES ( -- )      show the data stack with type names (non-destructive)
-.RTYPES ( -- )     same for the return stack
-WORDS  ( -- )      list the dictionary; WORDS <prefix> filters by next token
-DUMP   ( addr n -- )   hex dump n bytes of the byte heap
-.R     ( n width -- )  print n right-justified in a field of width, signed
-U.R    ( u width -- )  the same, unsigned
-```
-
-`.R` and `U.R` print in the current base with no trailing space, padding on the
-left with spaces to at least width columns.
-
-## Number base
-
-Integers are read and printed in the current radix, held in the `BASE` variable
-(decimal at startup). The selectors store into it:
-
-```
-DECIMAL  ( -- )    BASE := 10
-HEX      ( -- )    BASE := 16
-BINARY   ( -- )    BASE := 2
-OCTAL    ( -- )    BASE := 8
-BASE     ( -- addr )   the radix variable; read with @, set with !
-```
-
-Any radix from 2 to 36 is allowed; `36 BASE !` is the same as any other
-setting, and digits above 9 use the letters `A` to `Z`.
-
-A single number can override the base with a prefix, regardless of `BASE`:
-`#` decimal, `$` hex, `%` binary (as in Forth 2012). A sign may come before or
-after the prefix. Prefixes work in literals and in `>INT`.
-
-```
-$FF .      \ 255
-%1010 .    \ 10
-#255 .     \ 255
--$10 .     \ -16
-```
-
-```
-HEX FF .          \ prints FF   (the literal FF is 255, shown in hex)
-255 HEX . DECIMAL \ prints FF   (255 entered in decimal, shown in hex)
-BINARY 1010 .     \ prints 1010 (ten)
-DECIMAL
-```
-
-The base applies to Integer and Double values, in `.`, `.S`, `>STR`, `.R`,
-`U.R`, `>INT`, and literal parsing, so `HEX "FF" >INT` is 255 and `>STR` then
-`>INT` round-trip. Real numbers always print in decimal, and `>REAL` always
-parses decimal, matching standard Forth where float conversion ignores the base.
-The hex dumps `DUMP` and `.HEAP` are always hex.
-
-### Pictured numeric output
-
-For custom number formatting there is the classic pictured-output set. It builds
-a string right to left between `<#` and `#>`, in the current base. Because tfc
-strings are first-class, `#>` yields a string (not the standard address/length
-pair), which you print with `.`.
-
-```
-<#    ( -- )        begin a conversion, clearing the buffer
-#     ( n -- n' )   convert one least-significant digit, leaving the quotient
-#S    ( n -- 0 )    convert all remaining digits (at least one)
-HOLD  ( char -- )   insert a character into the buffer
-SIGN  ( n -- )      prepend a minus sign when n is negative; drop n
-#>    ( n -- str )  end the conversion and push the built string
-```
-
-`#` and `#S` consume the magnitude, so convert `ABS` and supply the sign with
-`SIGN`, giving it the original value saved on the stack:
-
-```
-: U.  ( n -- )  <# #S #> . ;                   \ 255 U.  prints 255
-: .N  ( n -- )  DUP ABS <# #S SWAP SIGN #> . ;  \ -42 .N  prints -42
-: $.  ( cents -- )  <# # # 46 HOLD #S #> . ;    \ 12345 $.  prints 123.45
-```
-
-## Defining words
-
-```
-: NAME ... ;
-```
-
-`:` begins a definition and `;` ends it. Inside a definition, numbers and words
-are compiled rather than executed. Example:
-
-```
-: SQUARE DUP * ;
-5 SQUARE .        \ prints 25
-```
-
-`IMMEDIATE` marks the most recently defined word so it runs during compilation
-instead of being compiled. `POSTPONE <name>` defers a word: for an immediate
-word it compiles that word's compile-time behavior, for a plain word it
-compiles a call. These are the tools the prelude uses to build `CASE`.
-
-`RECURSE` compiles a call to the word currently being defined. A word's own name
-is not visible in its body (so a redefinition can still refer to the previous
-word of that name), so recursion uses `RECURSE`:
-
-```
-: FACT DUP 2 < IF DROP 1 ELSE DUP 1 - RECURSE * THEN ;
-5 FACT .          \ prints 120
-```
-
-## Constants and values
-
-`CONSTANT` names a fixed value. `VALUE` names a value that `TO` can change. A
-value holds any type, not just an integer.
-
-```
-42 CONSTANT ANSWER
-ANSWER .              \ 42
-
-0 VALUE COUNTER
-5 TO COUNTER
-COUNTER .             \ 5
-: BUMP COUNTER 1 + TO COUNTER ;
-BUMP BUMP COUNTER .   \ 7
-```
-
-`TO` works both at the top level and inside a definition, and is rejected on a
-word that is not a `VALUE`. `CONSTANT` and `VALUE` read their value from the
-stack, so they run outside a definition.
-
-## Control flow
-
-Conditionals:
-
-```
-: ABS DUP 0 < IF 0 SWAP - THEN ;
-: SGN DUP 0 < IF DROP -1 ELSE DROP 1 THEN ;
-```
-
-Counted loops, with `I` and `J` for the innermost and next-outer loop index:
-
-```
-: SUM10 0 11 1 DO I + LOOP ;     \ 0 to 10
-: GRID 0 3 0 DO 3 0 DO 1 + LOOP LOOP ;
-```
-
-`DO` takes `( limit start -- )` and `LOOP` increments until the index reaches
-the limit.
-
-Pre-test loops:
-
-```
-: COUNTDOWN BEGIN DUP . 1 - DUP WHILE REPEAT DROP ;
-```
-
-`BEGIN` marks the top, `WHILE` consumes a flag and exits when it is false, and
-`REPEAT` jumps back to `BEGIN`.
-
-Multi-way selection (from the prelude). `CASE` consumes the selector; a matching
-`OF` runs its clause, and the default runs with the selector still on top, which
-`ENDCASE` then drops:
-
-```
-: CLASSIFY CASE
-  1 OF 10 ENDOF
-  2 OF 20 ENDOF
-  99 SWAP
-ENDCASE ;
-1 CLASSIFY .      \ 10
-5 CLASSIFY .      \ 99
-```
-
-## Locals (named arguments)
-
-A `{ ... }` list at the head of a definition binds the top stack items to names,
-right to left. A name reads its value and shadows any dictionary word of the
-same name. The frame is torn down automatically at `;`.
-
-```
-: AVG { a b } a b + 2 / ;
-10 20 AVG .       \ 15
-```
-
-Locals work with `RECURSE`, each call getting its own frame.
-
-## Quotations
-
-`[: ... ;]` compiles an anonymous word and leaves its execution token on the
-stack, for use with `EXECUTE` and higher-order words.
-
-```
-: APPLY EXECUTE ;
-5 [: 2 + ;] APPLY .          \ 7
-
-: TIMES SWAP 0 DO DUP EXECUTE LOOP DROP ;
-3 [: 42 . ;] TIMES           \ prints 42 three times
-```
-
-A quotation may contain control flow and may read a local while the defining
-word's frame is live. Note: `I` and `J` do not reach an enclosing loop from
-inside a quotation, because `EXECUTE` adds a return frame.
-
-## Execution tokens and error handling
-
-```
-'       ( "name" -- xt )   look up a word's execution token
-[']     ( "name" -- xt )   compile a word's xt as a literal (use in a definition)
-EXECUTE ( xt -- )          run an execution token
-CATCH   ( xt -- code )     run xt, returning 0 normally or the THROW code
-THROW   ( n -- )           raise; unwinds to the nearest CATCH
-```
-
-```
-: GOOD 42 ;
-: BAD 99 THROW ;
-' GOOD EXECUTE .       \ 42
-' BAD CATCH .          \ 99
-' GOOD CATCH .         \ 0
-```
-
-`CATCH` only catches an explicit `THROW`. A built-in error, such as division by
-zero or running an unset deferred word, is reported at the top level and is not
-returned as a code.
-
-## Deferred words
-
-`DEFER` names a word whose behavior is set later with `IS`. The deferred word
-runs whatever execution token it currently holds, so a definition can call it
-before the target is chosen. This is the tool for hooks and late binding.
-
-```
-DEFER GREET
-: HELLO 111 ;
-' HELLO IS GREET
-GREET .                \ 111
-[: 999 ;] IS GREET     \ rebind to a quotation
-GREET .                \ 999
-```
-
-`IS <name> ( xt -- )` points the deferred word at an execution token. It works
-at the top level and inside a definition, where it compiles a store, so a word
-can install a handler from an xt on the stack:
-
-```
-: INSTALL IS GREET ;
-' HELLO INSTALL
-```
-
-Running a deferred word before `IS` sets it is an error, and `IS` is rejected on
-a word that is not a `DEFER`. To compile a fixed target into a definition, use
-`[']`:
-
-```
-: USE-HELLO ['] HELLO IS GREET ;
-```
-
-## Memory
-
-### Byte heap
-
-```
-HERE  ( -- addr )     the next free byte-heap address
-ALLOT ( n -- )        reserve n bytes
-!     ( n addr -- )   store a cell (32-bit integer)
-@     ( addr -- n )   fetch a cell
-C!    ( b addr -- )   store a byte
-C@    ( addr -- b )   fetch a byte
-F!    ( r addr -- )   store an 8-byte real
-F@    ( addr -- r )   fetch an 8-byte real
-+!    ( n addr -- )   add n to the cell at addr
-CELLS ( n -- n*4 )    bytes in n cells (a cell is 4 bytes)
-CELL+ ( addr -- addr' )   advance one cell
-FILL  ( addr n byte -- )  set n bytes at addr to byte
-MOVE  ( src dst n -- )    copy n bytes, overlap-safe
-CMOVE ( src dst n -- )    copy n bytes, low to high
-```
-
-`!` and `@` move integers; use `F!` and `F@` for arrays of reals. Addresses
-support byte arithmetic: an address plus or minus an integer is an address (the
-offset is in bytes), and one address minus another is the byte distance between
-them. `CELL+` steps by a cell, and a record `FIELD` steps by a named offset.
-
-### Named heap variables
-
-```
-VARIABLE COUNTER      \ COUNTER pushes its address
-42 COUNTER !
-COUNTER @ .           \ 42
-10 BUFFER: SCRATCH    \ reserve 10 bytes; SCRATCH pushes its address
-.VARS                 \ list named heap allocations
-```
-
-### CREATE, DOES>, and data-space commas
-
-`CREATE <name>` makes a word that pushes the current data-space address, its
-data field. `,` ( n -- ) appends a cell there and `C,` ( b -- ) appends a byte,
-so `CREATE` builds tables and buffers.
-
-```
-CREATE PRIMES 2 , 3 , 5 , 7 , 11 ,   \ five cells
-PRIMES 2 CELLS + @ .                 \ 5
-CREATE BUF 100 ALLOT                 \ a 100-byte buffer
-```
-
-`DOES>`, used inside a definition, gives the created word a behavior. The code
-before `DOES>` runs when the defining word is used (it does the `CREATE` and any
-data setup); the code after `DOES>` runs each time the created word is used, with
-the data address already on the stack. This is how custom defining words are
-built.
-
-```
-: CONSTANT CREATE , DOES> @ ;
-42 CONSTANT ANSWER
-ANSWER .              \ 42
-
-: ARRAY CREATE CELLS ALLOT DOES> SWAP CELLS + ;   \ ( i -- addr )
-5 ARRAY SCORES
-10 0 SCORES !
-0 SCORES @ .          \ 10
-```
-
-`CREATE` works at the top level too, but `DOES>` belongs inside a definition.
-
-### Free-list allocator
-
-A separate region in the upper half of the byte heap, with reuse:
-
-```
-ALLOC ( size -- addr )
-FREE  ( addr -- )      ( also frees an object, see below )
-.HEAPMAP ( -- )        show the allocator's blocks
-```
-
-## Records
-
-Records are raw-memory aggregates over the byte heap. Each `FIELD` is an
-accessor that adds its offset to a base address, and `END-STRUCT` names a size
-constant for `ALLOC`.
-
-```
-STRUCT
-  FIELD CX            \ ( addr -- addr+0 )
-  FIELD CY            \ ( addr -- addr+4 )
-END-STRUCT COORD      \ COORD pushes the byte size
-
-: SUM COORD ALLOC { p }
-  3 p CX ! 4 p CY !
-  p CX @ p CY @ + p FREE ;
-```
-
-Fields are one cell each, accessed through the byte-heap `!` and `@`. The dot
-naming convention is reserved for object accessors. For typed, method-bearing
-aggregates, use objects.
-
-## Objects
-
-An object instance is a first-class handle on the stack, held in a value-cell
-store, so a field may hold any type. Methods are generic words that dispatch on
-the type of the top-of-stack receiver. By convention a method or accessor is
-named with a leading dot.
-
-### Defining a type
-
-```
-OBJECT POINT
-  FIELD .X            \ generates getter .X ( obj -- v ) and setter .X! ( v obj -- )
-  FIELD .Y
-END-OBJECT
-```
-
-`POINT` becomes a word that pushes the type id, consumed by `NEW`.
-
-### Methods
-
-`M: TYPE .selector ... ;` defines a method and attaches it to the type. The
-receiver is on top of the stack when a method runs, so accessors that consume it
-are paired with `DUP` as needed.
-
-```
-M: POINT .area DUP .X SWAP .Y * ;
-
-POINT NEW           \ a zeroed instance on the stack
-3 OVER .X!
-4 OVER .Y!
-DUP .area .         \ 12
-FREE
-```
-
-### Construction
-
-`NEW` allocates a zeroed instance. If the type defines `.init`, `NEW` runs it as
-`( args ... obj -- obj )`, so a constructor can take arguments and set fields.
-
-```
-OBJECT CIRCLE
-  FIELD .R
-END-OBJECT
-M: CIRCLE .init { r self } r self .R! self ;
-M: CIRCLE .area DUP .R SWAP .R * ;
-5 CIRCLE NEW DUP .area . FREE    \ 25
-```
-
-### Inheritance
-
-`OBJECT CHILD EXTENDS PARENT ...` derives a type. The child's fields follow the
-parent's in memory, so inherited accessors work on a child and a child handle is
-usable where a parent is expected. A method defined on the child with a selector
-the parent also has overrides it. Dispatch is always on the runtime type, so an
-inherited method that calls a selector reaches the child's override (virtual
-dispatch).
-
-```
-OBJECT SHAPE FIELD .NAME END-OBJECT
-M: SHAPE .area 0 SWAP DROP ;
-M: SHAPE .scaled DUP .area 2 * SWAP DROP ;
-OBJECT BOX EXTENDS SHAPE FIELD .W FIELD .H END-OBJECT
-M: BOX .area DUP .W SWAP .H * ;
-3 BOX NEW 4 OVER .W! 5 OVER .H! DUP .scaled . FREE   \ 40
-```
-
-### Open, sealed, copy, free
-
-A type is open by default, so methods may be attached at any time. `SEALED TYPE`
-closes it, after which `M:` on that type is rejected. `COPY ( obj -- obj2 )`
-clones an instance, one level deep (string fields are copied, a field holding
-another object is shared). `DEEP-COPY ( obj -- obj2 )` clones recursively, so the
-result shares no mutable instance with the original; shared substructure stays
-shared in the copy and cycles terminate. `=` on two objects is identity: true
-only for the same instance, so `OBJ OBJ =` is true but `OBJ COPY OBJ =` is false.
-`FREE ( obj -- )` reclaims an instance; the same
-`FREE` word also frees byte-heap allocations. Lifetime is manual, but using a
-freed object is caught, not silent: a handle to a freed instance (or re-freeing
-one, or a stale handle to a slot that a newer object has since reused) is
-rejected as a use-after-free rather than reading or corrupting other state.
-
-## Example: vectors and matrices
-
-`linalg.fth` is a worked example of extending the language, built on objects and
-the real heap words. A vector or matrix is an object whose header holds the
-dimensions and a `.data` field pointing at an `ALLOC`'d block of reals, accessed
-with `F!` and `F@`. Load it with `"linalg.fth" INCLUDE`.
-
-```forth
-1.0 2.0 3.0 3 >VEC        \ a vector from three scalars
-[ 4.0 5.0 6.0 ]           \ the same, as a written literal
-3 IDENTITY                \ a 3x3 identity matrix
-10.0 20.0 30.0 TRANSLATE  \ a 4x4 translation matrix
-1.0 2.0 2 >VEC  2 IDENTITY .apply   \ apply a matrix to a vector
-A B .mul                  \ matrix product
-U V .dot                  \ dot product
-```
-
-It illustrates the two data-literal styles: a count constructor
-(`x1 ... xn n >VEC`) that works for computed values, and a `[ ... ]` literal for
-written constants, implemented in Forth with `DEPTH` and a mark variable.
-Constructors like `IDENTITY` and `TRANSLATE` are ordinary words that allocate
-and fill, and operations like `.dot`, `.apply`, and `.mul` are methods that
-dispatch on the receiver. Each type has a `.destroy` method that frees the data
-block and then the handle, since object `FREE` is one level deep.
-
-## Vocabularies
-
-tfc supports multiple word lists and a search order.
-
-```
-VOCABULARY TOOLS      \ create a vocabulary
-ALSO TOOLS            \ add it to the search order
-DEFINITIONS           \ new definitions go into the top of the order
-: HELPER 123 ;
-ONLY FORTH            \ reset the search order to just FORTH
-```
-
-Also available: `WORDLIST`, `GET-CURRENT`, `SET-CURRENT`, `GET-ORDER`,
-`SET-ORDER`, `ORDER`.
-
-## Text editor and blocks
-
-A line buffer for building and running small programs:
-
-```
-CLEAR                 \ empty the buffer
-"10 20 +" APPEND      \ add a line
-"100 +" APPEND
-LIST                  \ show the buffer
-RUN                   \ evaluate the buffer, leaving its result
-"1 +" APPEND
-1 "100" INSERT-LINE   \ insert a line
-DELETE-LINE           \ remove a line
-"DUP +" "DUP *" FIND-REPLACE
-"prog.fth" SAVE-BUF
-"prog.fth" LOAD-BUF
-EDIT                  \ interactive line entry
-```
-
-A 64 by 16 screen block editor backed by a file:
-
-```
-"screens.blk" BLOCK-FILE
-1 LIST-BLOCK
-1 EDIT-BLOCK
-1 SAVE-BLOCK
-1 LOAD-BLOCK
-1 EVAL-BLOCK          \ evaluate the block as source
-```
-
-## Files
-
-```
-"path" INCLUDE        \ read and evaluate a file
-OPEN-FILE  ( "name" mode -- handle )   mode 0 read, 1 write, 2 append
-READ-LINE  ( handle -- line )
-WRITE-LINE ( line handle -- )
-CLOSE-FILE ( handle -- )
-```
-
-## Metacompiler
-
-The metacompiler cross-compiles a separate, token-threaded target program into
-its own image and runs it on a small opcode virtual machine.
-
-### Defining target words
-
-```
-T: SQUARE DUP * T;
-5 1 T' SQUARE RUN-TARGET .      \ 25
-```
-
-`T:` begins a target definition and `T;` ends it. Inside, every token is
-compiled into the target image. `T'` returns a target execution token and
-`RUN-TARGET ( args ... n xt -- results )` runs it with `n` arguments taken from
-the data stack.
-
-The target vocabulary (usable only inside `T: ... T;`):
-
-- Stack and math: `DUP DROP SWAP OVER ROT NIP TUCK 2DUP + - * / MOD NEGATE 1+ 1-`
-- Logic and compare: `= < > AND OR XOR`
-- Output: `.` `CR` `EMIT` and a `"..."` string literal that prints
-- Memory: `@` `!`
-- Loops: `TDO ... TLOOP` with `I` and `J`
-- Conditionals: `TIF ... TELSE ... TTHEN`
-- Pre-test loops: `TBEGIN ... TUNTIL` and `TBEGIN ... TAGAIN`
-- Integer literals, and `TPOSTPONE` to force-compile a word
-
-### Stack-effect checking
-
-A target word may declare a stack effect with a `( in -- out )` comment, which
-turns on compile-time checking for that word. The checker models stack depth as
-opcodes are emitted, requires both arms of `TIF`/`TELSE`/`TTHEN` and each loop
-body to stay balanced, and verifies the body matches the declaration at `T;`.
-Words with no declaration compile unchecked.
-
-```
-T: SUMN ( n -- n ) 0 SWAP 0 TDO I + TLOOP T;
-```
-
-### Target data and introspection
-
-```
-TVARIABLE V              \ a target variable; V pushes its address in target code
-7 TCONSTANT SEVEN        \ a target constant
-TCREATE NAME             \ a target header pointing at the current image position
-THERE  ( -- taddr )      \ current target image position
-TALLOT ( n -- )          \ reserve target bytes
-T, ( n -- )              \ emit a cell
-TC, ( b -- )             \ emit a byte
-T@ ( taddr -- n )        \ read a target cell
-T! ( n taddr -- )        \ patch a target cell
-TOPCODE <name> ( -- op ) \ the opcode number for a target mnemonic
-TWORDS ( -- )            \ list target words
-TSEE <name>              \ disassemble a target word
-0 64 .THEAP              \ dump a range of the target image
-"img.tgt" SAVE-TARGET    \ save the image
-"img.tgt" LOAD-TARGET    \ load an image
-```
-
-### Extending the target with host macros
-
-`T@`, `T!`, and `TOPCODE` let host code hand-assemble target words. `TMACRO`
-marks a host word as a target macro, so it runs during target compilation and
-can be used inside `T:` like the built-in control words. This lets new target
-control flow be defined in host Forth with no change to the Pascal core.
-
-```
-: MIF   TOPCODE ZBRANCH T, THERE 0 T, ;  TMACRO
-: MTHEN THERE SWAP T! ;                   TMACRO
-T: MABS DUP 0 < MIF 0 SWAP - MTHEN T;
-```
-
-A target macro cannot be used inside an effect-checked target word, since the
-checker cannot model the opcodes a macro emits directly.
+## Session images
+
+`SaveImage` writes the current session (every word defined since startup, plus
+the byte heap they use) to a binary file, and `LoadImage` reads one back.
+`LoadImage` starts from a clean engine, so loading an image is like restarting
+tfc with those definitions already present. These are host operations on the
+unit; the matching Forth words are not in the typed core, so they are driven by
+an embedding host rather than from gated source.
+
+An image is tied to the exact tfc build that wrote it (a fingerprint of the base
+dictionary is stored and checked), so an image from a different build, or a file
+that is not a tfc image, is rejected. The header is checked before anything is
+loaded, so a bad file leaves the current session untouched.
+
+The image covers colon definitions, `CONSTANT`, `VALUE`, `VARIABLE`, `BUFFER:`,
+and plain `CREATE` data. It does not yet cover quotations, `CREATE ... DOES>`
+words, or the object system. `SaveImage` detects any of these up front and stops
+with a message naming the word, without writing a partial file, so an image is
+always complete or absent, never half-faithful.
+
+## Not yet in v2
+
+Several v1 features are not part of the typed core, so they are not reachable
+from v2 source. Some exist in the engine and await typing; some are design
+questions still open in [V2-SPEC.md](V2-SPEC.md):
+
+- Number base control (`HEX`, `DECIMAL`, `BASE`) and pictured numeric output.
+- Deferred words (`DEFER`/`IS`) and execution-token literals (`'`, `[']`).
+- `CATCH`/`THROW`. A typed `RECOVER` is designed in the checker but not yet wired
+  to the engine.
+- Implicit numeric promotion; v2 requires explicit `>REAL`/`>INT`.
+- `BEGIN`/`UNTIL`; the pre-test `BEGIN`/`WHILE`/`REPEAT` is available.
+- The free-list allocator (`ALLOC`/`FREE`), object `COPY`/`DEEP-COPY`/`FREE`, and
+  byte-heap `HERE`/`FILL`/`MOVE`.
+- Raw-memory records (`STRUCT`), vocabularies, the block editor, file loading
+  (`INCLUDE`), and the cross-compiling metacompiler.
+- Subtype polymorphism for objects: a child is not yet accepted where a parent
+  type is declared.
 
 ## Testing
 
-`tests/torture.fth` is a self-checking exerciser: each test prints a label and
-`PASS` or `FAIL`. `tests/run.sh` runs it through the interpreter and fails the
-build on any `FAIL`, error, or unknown word, on a missing completion marker, or
-on a non-empty final stack. It also runs small negative fixtures that must be
-rejected and recovered from. Run everything with `make check`.
+`make check` builds the binaries and runs the suites: the v1 torture suite
+against the frozen `tfc1`, the v2 engine smoke test through the gate against
+`tfc`, and the standalone type-checker suite. See `tests/torture2.fth` for a
+worked set of valid v2 phrases.
