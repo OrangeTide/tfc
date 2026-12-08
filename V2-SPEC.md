@@ -1510,3 +1510,77 @@ out-of-range integer literal, so `Int` is 32-bit consistently and no v2 source
 produces an `ftDouble`. The `ftDouble` tag stays in the engine, now unreachable
 from v2 source, rather than being surgically removed. Covered by `tctest`
 `int-max`/`int-min` (boundaries accepted) and `int-over`/`int-under` (rejected).
+
+### Design note: subtyping through a type variable
+
+This is the last deferred subtyping item and the hardest. The input-only cut lets
+a child widen to a parent at a concrete object input, and the `IF`-arm join lets
+two object arms meet at a common ancestor. What stays unsolved is subtyping at a
+position that is a type variable, not a concrete type.
+
+The concrete symptom is order dependence. Take `: PAIR2 ( a a -- a ) DROP ;` with
+a `BOX` that extends `SHAPE`. `BOX NEW SHAPE NEW PAIR2` is accepted and `a` is
+`SHAPE`, but `SHAPE NEW BOX NEW PAIR2` is rejected with "cannot unify SHAPE with
+BOX". The unifier binds `a` to whichever occurrence it meets first (the top of
+the stack), and the rest must be subtypes of that binding. The order-independent
+answer a reader expects is `a = SHAPE`, the least upper bound of the two
+arguments, regardless of which is on top.
+
+The root cause is that Hindley-Milner unification binds a variable to one exact
+type, symmetrically, while subtyping is directional. A variable cannot stand for
+"`SHAPE` or any subtype," so the two ideas collide at a variable position.
+
+A sound fix has to respect variance, which is why a plain join is not enough. In
+a tfc signature a type variable can occur three ways:
+
+- covariant, as a plain stack element: an input widens child to parent, and an
+  output is produced at the bound type;
+- invariant, inside `Addr a` or `Vector a`: it must match exactly, because a
+  `Vector SHAPE` is not interchangeable with a `Vector BOX` (a stored child could
+  be read back as a parent, or a parent written where a child is required);
+- contravariant, inside a quotation input: a `( SHAPE -- )` quotation is usable
+  where a `( BOX -- )` is wanted, since it accepts a `SHAPE` and so any `BOX`.
+
+Binding a variable to the least upper bound of its occurrences is sound only for
+the purely covariant ones. An invariant occurrence must pin the variable exactly,
+and a contravariant one flips the direction to a greatest lower bound. So the
+general problem is variance-aware subtype-constraint solving, not a join. That is
+the constraint solver the earlier entries kept deferring.
+
+The approaches, from heaviest to lightest:
+
+1. Subtype-constraint inference (Fuh and Mishra, Pottier): collect constraints
+   `t <= a` and `a <= t`, close and simplify them, and report a constrained type.
+   Principal and complete, and a substantial subsystem (a constraint store,
+   simplification, entailment) bolted onto the current ground unifier.
+2. Bounded quantification (System F-sub): write the bound in the signature,
+   `all a <= SHAPE`. But tfc signatures do not carry bounds and the bound is not
+   inferred, so this needs new surface syntax and still an ordering discipline.
+3. Local or LUB-based inference (Pierce and Turner, and what Java and C#
+   generics do): at a call, solve each variable to the least upper bound of its
+   covariant argument occurrences, pinned by any invariant occurrence. A
+   restricted constraint solve, reusing `CommonAncestor`, but it still needs a
+   variance scan of the signature and a two-phase bind in the composer.
+
+Weighing it for tfc: the input-only cut and the `IF` join already cover the cases
+that come up. Passing a child where a parent input is expected works, and pushing
+a child into a parent container works too, confirmed, because `VEC-PUSH` takes the
+container on top so the variable binds to the container's element type first and
+the pushed child widens into it. The gaps that remain are a variable that appears
+in several covariant positions fed different subtypes in the wrong order (the
+`PAIR2` case, rare in a stack language where one seldom hands two sibling objects
+to a single `( a a -- )` word), and contravariant subtyping through a quotation
+argument (niche; quotation effects unify invariantly today). Against that, the
+full fix is the largest and riskiest remaining v2 change, and a naive join that
+ignored variance would be unsound inside `Vector` and `Addr`.
+
+Recommendation: do not build the constraint solver now. Keep the current rule,
+that a variable binds to its first (topmost) occurrence and the rest must be
+subtypes of it, and document it. If a real program keeps hitting the order
+dependence, the proportionate next step is option 3 restricted to variables that
+occur only in covariant stack positions: bind such a variable to the LUB of the
+provided types with `CommonAncestor`, and leave any variable that also appears
+inside a `Vector`, `Addr`, or quotation exact, as it is now. That removes the
+`PAIR2` surprise soundly without a general solver, at the cost of a variance scan
+over the signature. Full constraint-based subtyping stays out of scope unless the
+language grows a need the object model and `IF` join cannot meet.
