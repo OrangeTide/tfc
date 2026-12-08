@@ -106,6 +106,16 @@ ANSWER 42 = T?
 : SLEN { s } s STRLEN ;
 "hello" SLEN 5 = T?
 
+\ post-test loop (BEGIN/UNTIL)
+: COUNTDOWN ( Int -- Int ) BEGIN 1 - DUP 0 = UNTIL ;
+5 COUNTDOWN 0 = T?
+
+\ RECOVER: success runs the protected arm, failure runs the handler. The
+\ handler sees the same inputs, so a caught divide-by-zero still yields a value.
+: RSAFE ( Int Int -- Int ) [: / ;] [: 2DROP -1 ;] RECOVER ;
+10 2 RSAFE 5 = T?
+10 0 RSAFE -1 = T?
+
 \ objects: OBJECT/FIELD ( Type )/END-OBJECT, M: receiver-on-stack + { self },
 \ NEW, .init, EXTENDS inheritance
 OBJECT POINT FIELD .X ( Int ) FIELD .Y ( Int ) END-OBJECT

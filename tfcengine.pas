@@ -2019,6 +2019,79 @@ begin
   end;
 end;
 
+(* Run an execution token to completion in a contained sub-thread, so the whole
+   run is bracketed for a caller that wants to wrap it (see OpRecover). A two-cell
+   thread [xt, nil] threads xt and then stops when IP reaches the nil cell. IP and
+   the running flag are saved and restored, so an exception raised inside xt
+   propagates to the caller with the outer execution state intact. *)
+procedure RunXtContained(xt: PWord);
+var
+  thread: array[0..1] of PWord;
+  SavedIP: PPWord;
+  SavedRunning: Boolean;
+begin
+  if xt = nil then Exit;
+  thread[0] := xt;
+  thread[1] := nil;
+  SavedIP := IP;
+  SavedRunning := EngineRunning;
+  IP := @thread[0];
+  try
+    ExecuteEngine;
+  finally
+    IP := SavedIP;
+    EngineRunning := SavedRunning;
+  end;
+end;
+
+(* RECOVER ( prot handler -- ... ) : run the protected quotation; if it raises a
+   built-in engine error, restore the data and return stacks to their state
+   before the run and run the handler instead. Both quotations have the same
+   stack effect, so success and failure leave the same result. The data stack is
+   snapshotted (strings cloned) so the handler sees the same inputs the protected
+   quotation consumed; on success the snapshot is discarded. Unlike v1 CATCH,
+   which only caught an explicit THROW, this catches the engine's own errors
+   (division by zero, use-after-free, and the like). *)
+procedure OpRecover;
+var
+  vHandler, vProt: TForthValue;
+  protXt, handlerXt: PWord;
+  snap: array of TForthValue;
+  snapDSP, snapRSP, i: Integer;
+begin
+  vHandler := PopD;
+  vProt := PopD;
+  if (vHandler.VType <> ftCodeAddr) or (vProt.VType <> ftCodeAddr) then
+  begin
+    FreeValue(vHandler);
+    FreeValue(vProt);
+    raise Exception.Create('RECOVER requires two quotations');
+  end;
+  handlerXt := PWord(vHandler.CodeAddr);
+  protXt := PWord(vProt.CodeAddr);
+  FreeValue(vHandler);
+  FreeValue(vProt);
+
+  snapDSP := DSP;
+  snapRSP := RSP;
+  SetLength(snap, snapDSP);
+  for i := 1 to snapDSP do snap[i - 1] := CloneValue(DStack[i]);
+
+  try
+    RunXtContained(protXt);
+    for i := 0 to snapDSP - 1 do FreeValue(snap[i]);   (* success: snapshot unused *)
+  except
+    on E: Exception do
+    begin
+      while DSP > 0 do begin FreeValue(DStack[DSP]); Dec(DSP); end;
+      while RSP > snapRSP do begin FreeValue(RStack[RSP]); Dec(RSP); end;
+      for i := 1 to snapDSP do DStack[i] := snap[i - 1];   (* ownership transfers *)
+      DSP := snapDSP;
+      RunXtContained(handlerXt);
+    end;
+  end;
+end;
+
 (* --- Vocabularies & Search Order Primitives --- *)
 
 procedure OpWordList; (* ( -- wid ) *)
@@ -2454,6 +2527,19 @@ begin
   top := PopD.IntVal;           (* BEGIN's loop top *)
   EmitBranchTarget(top);        (* branch back to the top *)
   CompileBuffer[fref] := PWord(PtrInt(CompilePtr)); (* WHILE exits to here *)
+end;
+
+(* BEGIN ... flag UNTIL : the post-test loop. UNTIL compiles a conditional
+   backward branch, so control loops to BEGIN's top while the flag is false and
+   falls through when it is true. *)
+procedure OpUntil;
+var
+  top: Integer;
+begin
+  if State <> 1 then raise Exception.Create('UNTIL only allowed in compilation mode');
+  CompileBuffer[CompilePtr] := p0Branch; Inc(CompilePtr);
+  top := PopD.IntVal;           (* BEGIN's loop top *)
+  EmitBranchTarget(top);
 end;
 
 (* IMMEDIATE: mark the most recently defined word so it runs during
@@ -6137,6 +6223,7 @@ begin
   (* Exception Handling *)
   AddWord('CATCH', @OpCatch);
   AddWord('THROW', @OpThrow);
+  AddWord('RECOVER', @OpRecover);
   AddWord('''', @OpTick);
   AddWord('['']', @OpBracketTick, True);
   AddWord('EXECUTE', @OpExecute);
@@ -6167,6 +6254,7 @@ begin
   AddWord('BEGIN', @OpBegin, True);
   AddWord('WHILE', @OpWhile, True);
   AddWord('REPEAT', @OpRepeat, True);
+  AddWord('UNTIL', @OpUntil, True);
   AddWord('IMMEDIATE', @OpImmediate);
   AddWord('TMACRO', @OpTargetMacro);
   AddWord('RECURSE', @OpRecurse, True);

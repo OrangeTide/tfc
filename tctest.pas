@@ -125,10 +125,10 @@ begin
   Ok('do-i',        ': USEI ( Int Int -- ) DO I DROP LOOP ;', '( R -- R )');
   Bad('do-nonneutral','3 0 DO 1 LOOP');          (* body pushes without dropping *)
 
-  (* pre-test loop. BEGIN/UNTIL is rejected: the v2 engine has no UNTIL yet
-     (tracked in V2-SPEC), so the gate refuses it rather than let it run. *)
+  (* pre-test and post-test loops *)
+  Ok('begin-until', ': CDOWN ( Int -- ) BEGIN 1 - DUP 0 = UNTIL DROP ;', '( R -- R )');
   Ok('begin-while', ': CW ( Int -- ) BEGIN DUP 0 > WHILE 1 - REPEAT DROP ;', '( R -- R )');
-  Bad('begin-until',': CDOWN ( Int -- ) BEGIN 1 - DUP 0 = UNTIL DROP ;');
+  Bad('until-nobool','BEGIN 1 UNTIL');           (* UNTIL body leaves Int, not Bool *)
 
   (* --- step 4: quotations and EXECUTE --- *)
 
@@ -254,9 +254,16 @@ begin
                 + 'M: BASE .foo { self } self SUPER .bar ;');
   Bad('obj-super-toplevel','SUPER .foo');
 
-  (* --- RECOVER: the typed effect is designed, but the gate rejects it until
-     the v2 engine implements it (tracked in V2-SPEC) --- *)
-  Bad('rec-rejected','5 [: 2 + ;] [: DROP 0 ;] RECOVER');
+  (* --- step 7: typed error handling (RECOVER) --- *)
+
+  (* protected and handler share one effect; both leave an Int *)
+  Ok('rec-ok',      '5 [: 2 + ;] [: DROP 0 ;] RECOVER', '( R -- R Int )');
+  (* the common input is inferred from the shared quotation effect *)
+  Ok('rec-infer',   '[: 2 + ;] [: DROP 0 ;] RECOVER',   '( R Int -- R Int )');
+  (* arms with different outputs are rejected (Int vs Bool) *)
+  Bad('rec-clash',  '5 [: 2 + ;] [: DROP 1 2 < ;] RECOVER');
+  (* the protected position must be a quotation, not a value *)
+  Bad('rec-nonquot','5 6 [: 2 + ;] RECOVER');
 
   (* --- typed-core words (for the engine gate) --- *)
 

@@ -266,6 +266,15 @@ is false, and `REPEAT` jumps back to `BEGIN`:
 5 WSUM .          \ 15
 ```
 
+Post-test loop. `BEGIN ... UNTIL` runs the body at least once and loops back to
+`BEGIN` until the body leaves a true `Bool`. The body must leave exactly one
+`Bool`:
+
+```
+: COUNTDOWN ( Int -- Int ) BEGIN 1 - DUP 0 = UNTIL ;
+5 COUNTDOWN .     \ 0
+```
+
 Counted loop. `DO` takes `( limit start -- )`; `LOOP` increments the index until
 it reaches the limit. `I` is the innermost index and `J` the next one out, each
 an `Int`:
@@ -330,6 +339,32 @@ top-level phrase. It must be empty at each of those boundaries, both arms of an
 non-empty across a control structure, as in `>R ... DO ... LOOP ... R>`. `R>` or
 `R@` on an empty return stack is an error, and `I`/`J` are rejected while it is
 non-empty.
+
+## Error handling
+
+`RECOVER` runs a protected quotation and, if it raises a built-in engine error,
+runs a handler quotation instead. The two sit on the stack with the protected
+one below and the handler on top:
+
+```
+RECOVER ( R (R -- S) (R -- S) -- S )
+```
+
+Both quotations have the same stack effect, so the program leaves the same
+result whether the protected arm succeeds or the handler takes over. The handler
+sees the same inputs the protected arm started with, so a caught error can be
+retried or defaulted:
+
+```
+: RSAFE ( Int Int -- Int ) [: / ;] [: 2DROP -1 ;] RECOVER ;
+10 2 RSAFE .      \ 5     (the protected divide succeeds)
+10 0 RSAFE .      \ -1    (divide by zero is caught; the handler runs)
+```
+
+`RECOVER` catches the engine's own errors, such as division by zero or a
+use-after-free, which are otherwise fatal to the phrase. The handler does not
+receive an error value yet. There is no `THROW` in v2, so a program cannot raise
+its own error to recover from.
 
 ## Memory
 
@@ -609,10 +644,9 @@ questions still open in [V2-SPEC.md](V2-SPEC.md):
 
 - Number base control (`HEX`, `DECIMAL`, `BASE`) and pictured numeric output.
 - Deferred words (`DEFER`/`IS`) and execution-token literals (`'`, `[']`).
-- `CATCH`/`THROW`. A typed `RECOVER` is designed in the checker but not yet wired
-  to the engine.
+- `CATCH`/`THROW`; the program cannot raise its own error. `RECOVER` catches the
+  engine's built-in errors (see Error handling).
 - Implicit numeric promotion; v2 requires explicit `>REAL`/`>INT`.
-- `BEGIN`/`UNTIL`; the pre-test `BEGIN`/`WHILE`/`REPEAT` is available.
 - The free-list allocator (`ALLOC`/`FREE`), object `COPY`/`DEEP-COPY`/`FREE`, and
   byte-heap `HERE`/`FILL`/`MOVE`.
 - Raw-memory records (`STRUCT`), vocabularies, the block editor, file loading
