@@ -840,8 +840,18 @@ begin
   AddSig('VEC-AT',   TEff(Stk(R, [TVec(ea), TBase(btInt)]), Stk(R, [ea])));
   AddSig('VEC-SET',  TEff(Stk(R, [TVec(ea), TBase(btInt), ea]), Stk(R, [])));
   AddSig('VEC-LEN',  TEff(Stk(R, [TVec(ea)]), Stk(R, [TBase(btInt)])));
+  (* VEC-POP shrinks the vector and yields its last element. VEC-EACH runs a
+     quotation once per element, newest convention on top: the quotation
+     consumes one element and is otherwise neutral on its own row (row 1 here),
+     kept independent of the caller's row so the callback is polymorphic in
+     whatever sits below it. VEC-EACH is a primitive because a Forth version
+     would keep the quotation on the stack across EXECUTE, which the row-based
+     checker rejects as a recursive stack. *)
+  AddSig('VEC-POP',  TEff(Stk(R, [TVec(ea)]), Stk(R, [ea])));
+  AddSig('VEC-EACH', TEff(Stk(R, [TVec(ea), TQuot(TEff(Stk(1, [ea]), Stk(1, [])))]),
+                          Stk(R, [])));
 
-  TmplRowN := 1;
+  TmplRowN := 2;
   TemplatesBuilt := True;
 end;
 

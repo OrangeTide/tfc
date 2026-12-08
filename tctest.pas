@@ -382,7 +382,10 @@ begin
   Ok('vec-str',   'VEC-NEW "x" OVER VEC-PUSH 0 VEC-AT', '( R -- R String )');
   Ok('vec-poly',  ': FIRST ( ( Vector a ) -- a ) 0 VEC-AT ;  VEC-NEW 3 OVER VEC-PUSH FIRST',
                   '( R -- R Int )');
+  Ok('vec-pop',   'VEC-NEW 5 OVER VEC-PUSH VEC-POP', '( R -- R Int )');
+  Ok('vec-each',  'VEC-NEW 5 OVER VEC-PUSH [: DROP ;] VEC-EACH', '( R -- R )');
   Bad('vec-mix',  'VEC-NEW 5 OVER VEC-PUSH "x" OVER VEC-PUSH'); (* one vector, two types *)
+  Bad('vec-each-noneutral', 'VEC-NEW 5 OVER VEC-PUSH [: 1 + ;] VEC-EACH'); (* callback not element-neutral *)
   Bad('vec-elem-addr','VEC-NEW @');            (* a vector is not an address *)
   Bad('vec-const-poly','VEC-NEW CONSTANT V');  (* value restriction: undetermined element *)
   Bad('mem-to-notvalue','VARIABLE V  5 TO V');   (* V is not a VALUE *)

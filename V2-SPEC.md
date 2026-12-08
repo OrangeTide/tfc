@@ -1175,9 +1175,19 @@ Recommended framework, staged so each stage stands alone:
   runtime lines in `tests/torture2.fth`. Stack, queue, list, set, and (with a
   key/value pair) a simple map now build on `Vector` as ordinary definitions, so
   a single parametric constructor plus the object model covers most container
-  types. Deferred: typed globals (a vector cannot yet be stored in a `VARIABLE`,
-  which is `(Addr Int)`, nor captured by an undetermined `CONSTANT`), and
-  `VEC-POP`/iteration helpers, which belong in the prelude.
+  types. `VEC-POP ( (Vector a) -- a )` and `VEC-EACH ( (Vector a) ( a -- ) -- )`
+  round out the core word set. Both are engine primitives rather than prelude
+  definitions: `VEC-POP` shrinks the backing store, and a Forth `VEC-EACH` would
+  keep the quotation on the stack across `EXECUTE`, which the row-based checker
+  rejects as a recursive stack (the quotation's input row would have to contain
+  itself). As a primitive, `VEC-EACH` carries a hand-coded signature whose
+  callback uses its own row, independent of the caller's, so it stays polymorphic
+  in whatever sits below the element. Deferred: typed globals (a vector cannot yet
+  be stored in a `VARIABLE`, which is `(Addr Int)`, nor captured by an
+  undetermined `CONSTANT`); a `VEC-MAP` that builds a new vector of a second
+  element type; and the Stage 0 grammar extension for nested quotation types in
+  annotations, which would let higher-order helpers be written and annotated in
+  Forth instead of baked in as primitives.
 - Stage 2, optional: user-declarable parametric type constructors (generic
   objects, for example `OBJECT (Pair a b) ...`), if first-class user-defined
   generic containers are wanted beyond the built-in `Vector`. This is the largest

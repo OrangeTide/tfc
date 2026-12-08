@@ -3593,6 +3593,35 @@ begin
   PushD(MakeInt(VecStore[vi].Len));
 end;
 
+procedure OpVecPop; (* VEC-POP ( vec -- a ) *)
+var vi: Integer; r: TForthValue;
+begin
+  vi := PopVec('VEC-POP');
+  with VecStore[vi] do
+  begin
+    if Len <= 0 then raise Exception.Create('VEC-POP: empty vector');
+    Dec(Len);
+    r := Items[Len];             (* ownership moves out to the stack *)
+    Items[Len] := MakeInt(0);    (* clear slot so a later VEC-PUSH won't leak *)
+    PushD(r);
+  end;
+end;
+
+procedure OpVecEach; (* VEC-EACH ( vec quot -- ) : run quot once per element *)
+var vq: TForthValue; q: PWord; vi, i: Integer;
+begin
+  vq := PopD;                    (* quotation on top *)
+  if vq.VType <> ftCodeAddr then
+    raise Exception.Create('VEC-EACH: not a quotation');
+  vi := PopVec('VEC-EACH');
+  q := PWord(vq.CodeAddr);
+  for i := 0 to VecStore[vi].Len - 1 do
+  begin
+    PushD(CloneValue(VecStore[vi].Items[i]));
+    RunXtContained(q);
+  end;
+end;
+
 (* SUPER <selector> : inside a method body, compile a direct call to the parent
    type's implementation of <selector>, bypassing this type's override. Static,
    like Smalltalk super: it binds to the parent of the type being defined, not
@@ -6370,6 +6399,8 @@ begin
   AddWord('VEC-AT', @OpVecAt);
   AddWord('VEC-SET', @OpVecSet);
   AddWord('VEC-LEN', @OpVecLen);
+  AddWord('VEC-POP', @OpVecPop);
+  AddWord('VEC-EACH', @OpVecEach);
   AddWord('BEGIN', @OpBegin, True);
   AddWord('WHILE', @OpWhile, True);
   AddWord('REPEAT', @OpRepeat, True);

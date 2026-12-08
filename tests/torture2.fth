@@ -102,6 +102,13 @@ V3 DUP 1 99 VEC-SET 1 VEC-AT 99 = T?
 : VS ( -- ( Vector String ) ) VEC-NEW "a" OVER VEC-PUSH "b" OVER VEC-PUSH ;
 VS 0 VEC-AT "a" = T?
 VS VEC-LEN 2 = T?
+\ VEC-POP removes and returns the last element; VEC-EACH runs a quotation once
+\ per element (here summing into a VALUE accumulator)
+V3 VEC-POP 30 = T?
+V3 DUP VEC-POP DROP VEC-LEN 2 = T?
+0 VALUE VACC
+: VADD ( Int -- ) VACC + TO VACC ;
+V3 [: VADD ;] VEC-EACH VACC 60 = T?
 
 \ typed return stack: >R R> R@
 : NIPMID ( a b c -- a c ) >R DROP R> ;

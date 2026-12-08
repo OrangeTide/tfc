@@ -581,6 +581,21 @@ VEC-PUSH ( a ( Vector a ) -- )         append an element
 VEC-AT   ( ( Vector a ) Int -- a )     read element at an index
 VEC-SET  ( ( Vector a ) Int a -- )     overwrite element at an index
 VEC-LEN  ( ( Vector a ) -- Int )       current length
+VEC-POP  ( ( Vector a ) -- a )         remove and return the last element
+VEC-EACH ( ( Vector a ) ( a -- ) -- )  run a quotation once per element
+```
+
+`VEC-POP` shrinks the vector by one and returns the removed element. It is the
+dual of `VEC-PUSH`. Popping an empty vector is a runtime error.
+
+`VEC-EACH` applies a quotation to each element in order, oldest first. The
+quotation consumes one element and leaves the rest of the stack unchanged, so a
+typical callback reads the element and updates a `VALUE` or prints it:
+
+```
+0 VALUE TOTAL
+: ADD ( Int -- ) TOTAL + TO TOTAL ;
+V3 [: ADD ;] VEC-EACH    \ TOTAL is now 30
 ```
 
 ```
