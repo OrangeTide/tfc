@@ -1335,7 +1335,7 @@ var
   utok, st: ShortString;
   thenE, elseE, condE, bodyE, qbody, pushE: PEffect;
   top: PTerm; rest: TStackType; qterm: PTerm; qeff: PEffect; Rp: Integer;
-  top2: PTerm; rest2: TStackType; peff: PEffect; vt: PTerm;
+  vt: PTerm;
   cons, crea: PEffect; rt: PTerm;
   rsSnap, rsThen, rsElse: TTermArr; tid: Integer; initEff: PEffect;
 begin
@@ -1392,14 +1392,11 @@ begin
       if not ComposeSeq(condE, defName, defSig, toks, n, i, ['UNTIL', 'WHILE'], st, err) then Exit(False);
       if st = 'UNTIL' then
       begin
-        Inc(i);
-        (* body (to UNTIL) must leave one Bool: ( A -- A Bool ) *)
-        if not UnifyEffect(condE, EffPushBool) then
-        begin err := 'BEGIN/UNTIL body must leave one Bool: ' + UnifyErr; Exit(False); end;
-        if not RetAgree(RetSave, rsSnap) then
-        begin err := 'BEGIN/UNTIL body must be return-stack-neutral: ' + UnifyErr; Exit(False); end;
-        RetLoad(rsSnap);
-        if not ComposeEffect(run, Neutral(condE^.Inp), err) then Exit(False);
+        (* The v2 engine has no UNTIL yet, so reject it in the gate rather than
+           let a program type-check and then fail at run time. Tracked as engine
+           work in V2-SPEC.md; use BEGIN/WHILE/REPEAT. *)
+        err := 'BEGIN/UNTIL is not available in v2 yet (use BEGIN/WHILE/REPEAT)';
+        Exit(False);
       end
       else if st = 'WHILE' then
       begin
@@ -1472,24 +1469,12 @@ begin
     end
     else if utok = 'RECOVER' then
     begin
-      Inc(i);
-      (* ( R (R -- S) (R -- S) -- S ): a protected quotation with a handler
-         quotation of the same effect, so success and failure leave the same
-         stack type. The handler takes no error value yet (a deferred
-         refinement). The top is the handler, the protected quotation below. *)
-      EnsureTop(run^.Outp, top, rest);
-      qeff := NewEffect(Stk(FreshRow, []), Stk(FreshRow, []));
-      if not UnifyTerm(top, MkQuot(qeff)) then
-      begin err := 'RECOVER needs a handler quotation: ' + UnifyErr; Exit(False); end;
-      EnsureTop(rest, top2, rest2);
-      peff := NewEffect(Stk(FreshRow, []), Stk(FreshRow, []));
-      if not UnifyTerm(top2, MkQuot(peff)) then
-      begin err := 'RECOVER needs a protected quotation: ' + UnifyErr; Exit(False); end;
-      if not UnifyEffect(peff, qeff) then
-      begin err := 'RECOVER arms have different effects: ' + UnifyErr; Exit(False); end;
-      if not UnifyStack(rest2, peff^.Inp) then
-      begin err := 'RECOVER quotation input does not match the stack: ' + UnifyErr; Exit(False); end;
-      run^.Outp := peff^.Outp;
+      (* The typed RECOVER effect ( R (R -- S) (R -- S) -- S ) is designed but
+         the v2 engine does not implement it yet, so reject it in the gate
+         rather than let a program type-check and then fail at run time. Tracked
+         as engine work in V2-SPEC.md. *)
+      err := 'RECOVER is not available in v2 yet';
+      Exit(False);
     end
     else if IsArithOp(utok) or IsCmpOp(utok) then
     begin

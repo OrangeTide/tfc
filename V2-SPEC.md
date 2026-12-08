@@ -841,3 +841,14 @@ Deferred runtime-change candidates (need engine work, not just the checker):
   could be reimplemented to keep the index there and read it by frame, after
   which the checker restriction could be relaxed. This is an engine change to hot
   control-flow paths, so it is kept separate from the type work.
+- **`BEGIN`/`UNTIL` and `RECOVER` in the engine.** The checker had typing rules
+  for `BEGIN`/`UNTIL` and for `RECOVER`, but the v2 engine implements neither:
+  `tfcengine.pas` has `BEGIN`/`WHILE`/`REPEAT` but no `UNTIL`, and no `RECOVER`
+  at all. A program using either passed the gate and then failed at run time
+  with an unknown word, defeating the gate. Until the engine gains them, the gate
+  rejects both with a located message (`BEGIN/UNTIL is not available in v2 yet`,
+  `RECOVER is not available in v2 yet`); the typing logic is removed from the
+  checker rather than left dormant. Restoring them means adding the post-test
+  loop and the protected-call runtime to the v2 engine, then re-adding the
+  checker rules (the `RECOVER` effect `( R (R -- S) (R -- S) -- S )` is recorded
+  in the step 7 note below) and the accept-side `tctest` cases.
