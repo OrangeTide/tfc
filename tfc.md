@@ -688,6 +688,41 @@ types. Give it a determined element first, or keep it on the stack and pass it
 as an argument. Stacks, queues, and the like are built from `Vector` as ordinary
 word definitions.
 
+### Higher-order vector words
+
+`VEC-NEW` plus a counted loop and the `VEC-*` words express map, filter, and
+reduce as ordinary definitions, so they are library recipes rather than built in.
+Map and filter return a new vector; reduce folds to a single value. Copy the ones
+you need, or bake them in with `make tfc LIB=yourlib.fth`.
+
+```
+: VEC-MAP ( ( Vector a ) ( a -- b ) -- ( Vector b ) )
+  { v q } VEC-NEW
+  v VEC-LEN 0 DO  v I VEC-AT  q EXECUTE  OVER VEC-PUSH  LOOP ;
+
+: VEC-FILTER ( ( Vector a ) ( a -- Bool ) -- ( Vector a ) )
+  { v q } VEC-NEW
+  v VEC-LEN 0 DO  v I VEC-AT  DUP q EXECUTE
+    IF OVER VEC-PUSH ELSE DROP THEN  LOOP ;
+
+: VEC-REDUCE ( ( Vector a ) b ( b a -- b ) -- b )
+  { v acc q } acc
+  v VEC-LEN 0 DO  v I VEC-AT  q EXECUTE  LOOP ;
+```
+
+```
+V3 [: 1 + ;] VEC-MAP 1 VEC-AT .        \ 21
+V3 [: 15 > ;] VEC-FILTER VEC-LEN .     \ 2
+V3 0 [: + ;] VEC-REDUCE .              \ 60
+```
+
+The one idiom to notice: each reads the mapping or folding quotation from the
+local `q` on every pass. A quotation kept on the data stack across `EXECUTE` is
+rejected, because its input stack would then contain itself (a recursive stack).
+Reading it from a local is a fresh consume each pass, so the loop type-checks.
+`VEC-REDUCE` names the accumulator, the quotation result, and the return all `b`,
+so the fold stays one type throughout.
+
 ## Bundling a custom tfc
 
 To ship a tfc that boots with your own library of words, bake a Forth source

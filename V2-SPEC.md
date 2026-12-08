@@ -1273,8 +1273,9 @@ Recommended framework, staged so each stage stands alone:
   now supported (see the progress entry above), so a higher-order helper that
   forwards to `VEC-EACH` can be written and annotated in Forth; `VEC-EACH` itself
   stays a primitive because its own body would keep the quotation on the stack
-  across `EXECUTE`. Deferred: a `VEC-MAP` that builds a new vector of a second
-  element type. (Typed globals turned out to be mostly a non-item: `VALUE`/`TO`
+  across `EXECUTE`. `VEC-MAP`, `VEC-FILTER`, and `VEC-REDUCE` are library recipes,
+  not built-ins (see the higher-order vector note below). (Typed globals turned
+  out to be mostly a non-item: `VALUE`/`TO`
   already holds a determined container or any other determined type, so the only
   uncovered case is an addressable typed cell, which the typed-globals design
   note below recommends against building for now.)
@@ -1425,3 +1426,41 @@ addresses byte-granular and explicit, keep the byte heap `Int`-only, and point
 typed or managed data at `Vector` and objects. Reopen scaled arithmetic only if
 the runtime ever gains typed addresses for another reason, since that is the one
 change that would make it cheap rather than architectural.
+
+### Design note: higher-order vector words are library recipes
+
+`VEC-MAP` was on the deferred list as a built-in. It is not needed as one. Map,
+filter, and reduce are all expressible as ordinary gated v2 definitions over the
+existing `VEC-*` words, locals, nested-quotation annotations, and a counted loop.
+The three were written and run through the gate, including a map that changes the
+element type (`Int` to `String`) and a reduce whose accumulator, quotation
+result, and return share one element variable:
+
+```
+: VEC-MAP ( ( Vector a ) ( a -- b ) -- ( Vector b ) )
+  { v q } VEC-NEW
+  v VEC-LEN 0 DO  v I VEC-AT  q EXECUTE  OVER VEC-PUSH  LOOP ;
+: VEC-FILTER ( ( Vector a ) ( a -- Bool ) -- ( Vector a ) )
+  { v q } VEC-NEW
+  v VEC-LEN 0 DO  v I VEC-AT  DUP q EXECUTE
+    IF OVER VEC-PUSH ELSE DROP THEN  LOOP ;
+: VEC-REDUCE ( ( Vector a ) b ( b a -- b ) -- b )
+  { v acc q } acc  v VEC-LEN 0 DO  v I VEC-AT  q EXECUTE  LOOP ;
+```
+
+The enabling idiom is reading the quotation from a local each pass, not keeping
+it on the data stack. A quotation held on the stack across `EXECUTE` is rejected,
+since its input stack would contain itself (a recursive stack). That was the
+blocker that made `VEC-EACH` a primitive. Reading the quotation from a local is a
+fresh consume each pass, so the occurs check never fires. A side consequence:
+`VEC-EACH` did not strictly need to be a primitive either (`: VEC-EACH ( ( Vector
+a ) ( a -- ) -- ) { v q } v VEC-LEN 0 DO v I VEC-AT q EXECUTE LOOP ;` type-checks).
+It is already a working primitive, so it stays, but the earlier "must be a
+primitive" claim was too strong.
+
+Homing: the prelude bypasses the gate, so it cannot host words a v2 program calls.
+The recipes live in the manual, and a user who wants them baked in can build with
+`make tfc LIB=yourlib.fth`, which compiles them through the gate into the accepted
+context. If a v2 standard library ever grows past a handful of words, a gated
+load-at-boot standard library is the mechanism to add then. For now the family is
+documented, not built in.

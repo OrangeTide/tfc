@@ -119,6 +119,15 @@ V3 [: VADD ;] WALK VACC 60 = T?
 5 [: 1 + ;] APPLY1 6 = T?
 "hi" [: STRLEN ;] APPLY1 2 = T?
 
+\ higher-order vector words as library recipes (see tfc.md), each reading the
+\ quotation from a local so it is consumed once per pass, not kept on the stack
+: VEC-MAP ( ( Vector a ) ( a -- b ) -- ( Vector b ) ) { v q } VEC-NEW v VEC-LEN 0 DO v I VEC-AT q EXECUTE OVER VEC-PUSH LOOP ;
+: VEC-FILTER ( ( Vector a ) ( a -- Bool ) -- ( Vector a ) ) { v q } VEC-NEW v VEC-LEN 0 DO v I VEC-AT DUP q EXECUTE IF OVER VEC-PUSH ELSE DROP THEN LOOP ;
+: VEC-REDUCE ( ( Vector a ) b ( b a -- b ) -- b ) { v acc q } acc v VEC-LEN 0 DO v I VEC-AT q EXECUTE LOOP ;
+V3 [: 1 + ;] VEC-MAP 1 VEC-AT 21 = T?
+V3 [: 15 > ;] VEC-FILTER VEC-LEN 2 = T?
+V3 0 [: + ;] VEC-REDUCE 60 = T?
+
 \ typed return stack: >R R> R@
 : NIPMID ( a b c -- a c ) >R DROP R> ;
 1 2 3 NIPMID 3 = T? 1 = T?
