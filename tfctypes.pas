@@ -59,6 +59,26 @@ function CheckProgram(const Src: AnsiString; out EffStr: AnsiString;
    reclaim between runs. *)
 procedure ResetTypes;
 
+(* Incremental gate interface. Instead of re-checking all accepted source on each
+   unit (quadratic), the gate checks one unit against a persistent context carried
+   forward between units. CheckUnit type-checks a single unit (a definition, an
+   object, or a top-level phrase) against the persistent context and the running
+   top-level stack, leaving its new declarations staged but not yet committed. If
+   the unit then runs without faulting, the caller invokes CommitUnit to fold its
+   declarations and resulting stack into the persistent context; otherwise it is
+   simply dropped and the context is unchanged. See the design note in V2-SPEC.md. *)
+function CheckUnit(const UnitSrc: AnsiString; out EffStr: AnsiString;
+  out ErrMsg: AnsiString): Boolean;
+procedure CommitUnit;
+
+(* Start a fresh persistent context (empty), for engine init or shutdown. *)
+procedure InitUnitContext;
+(* Capture the current persistent context as the reset base, called once after
+   the prelude and baked library have loaded through the gate. *)
+procedure CaptureUnitBase;
+(* Drop user declarations back to the captured base (for ResetEngine). *)
+procedure ResetUnitContext;
+
 implementation
 
 uses SysUtils;
@@ -613,13 +633,33 @@ var
   TemplatesBuilt: Boolean = False;
   TmplArena: array of PTerm;
   TmplEffArena: array of PEffect;
+  (* Logical lengths. The template arenas grow one entry per frozen term across a
+     whole session, so they over-allocate (capacity doubling) and track the used
+     count separately, to keep appends amortized O(1) rather than reallocating and
+     copying the whole arena on every freeze. *)
+  TmplArenaN, TmplEffArenaN: Integer;
   TmplElemN, TmplRowN: Integer;
+
+procedure TmplPushTerm(t: PTerm);
+begin
+  if TmplArenaN >= Length(TmplArena) then
+    SetLength(TmplArena, 16 + Length(TmplArena) * 2);
+  TmplArena[TmplArenaN] := t;
+  Inc(TmplArenaN);
+end;
+
+procedure TmplPushEff(e: PEffect);
+begin
+  if TmplEffArenaN >= Length(TmplEffArena) then
+    SetLength(TmplEffArena, 16 + Length(TmplEffArena) * 2);
+  TmplEffArena[TmplEffArenaN] := e;
+  Inc(TmplEffArenaN);
+end;
 
 function TNewTerm: PTerm;
 begin
   New(Result);
-  SetLength(TmplArena, Length(TmplArena) + 1);
-  TmplArena[High(TmplArena)] := Result;
+  TmplPushTerm(Result);
 end;
 
 function TBase(b: TBaseType): PTerm;
@@ -638,12 +678,26 @@ begin
   Result := TNewTerm; Result^.Kind := tkAddr; Result^.Elem := elem;
 end;
 
+function TObj(id: Integer): PTerm;
+begin
+  Result := TNewTerm; Result^.Kind := tkObj; Result^.ObjId := id;
+end;
+
+function TSelf: PTerm;
+begin
+  Result := TNewTerm; Result^.Kind := tkSelf;
+end;
+
 function TEff(const inp, outp: TStackType): PEffect;
 begin
   New(Result);
-  SetLength(TmplEffArena, Length(TmplEffArena) + 1);
-  TmplEffArena[High(TmplEffArena)] := Result;
+  TmplPushEff(Result);
   Result^.Inp := inp; Result^.Outp := outp;
+end;
+
+function TQuot(eff: PEffect): PTerm;
+begin
+  Result := TNewTerm; Result^.Kind := tkQuot; Result^.QEff := eff;
 end;
 
 procedure BuildTemplates;
@@ -722,10 +776,82 @@ begin
   TemplatesBuilt := True;
 end;
 
-(* User-defined word signatures, populated by colon definitions during a run and
-   cleared by ResetTypes along with everything else. *)
+(* --- freeze: copy a resolved effect into the persistent template arena --- *)
+
+(* Deep-copy a term/stack/effect into TmplArena, which ResetTypes never frees.
+   Bindings are resolved away first; remaining free variables keep their ids,
+   which only need to be consistent within one effect because Instantiate renames
+   them per use. The incremental gate freezes each accepted unit's new signatures
+   and its running stack, so the next unit sees them without re-checking all the
+   prior source. This mirrors ApplyEffect, but targets the persistent arena. *)
+function FreezeTerm(t: PTerm): PTerm; forward;
+
+function FreezeStack(const s: TStackType): TStackType;
+var ns: TStackType; i: Integer;
+begin
+  ns := NormStack(s);
+  Result.Row := ns.Row;
+  SetLength(Result.Elems, Length(ns.Elems));
+  for i := 0 to High(ns.Elems) do Result.Elems[i] := FreezeTerm(ns.Elems[i]);
+end;
+
+function FreezeEffect(e: PEffect): PEffect;
+begin
+  Result := TEff(FreezeStack(e^.Inp), FreezeStack(e^.Outp));
+end;
+
+function FreezeTerm(t: PTerm): PTerm;
+begin
+  t := Resolve(t);
+  case t^.Kind of
+    tkBase: Result := TBase(t^.Base);
+    tkElemVar: Result := TElem(t^.VarId);
+    tkQuot: Result := TQuot(FreezeEffect(t^.QEff));
+    tkAddr: Result := TAddr(FreezeTerm(t^.Elem));
+    tkObj: Result := TObj(t^.ObjId);
+    tkSelf: Result := TSelf;
+  else
+    Result := t;
+  end;
+end;
+
+(* Names created by VALUE, with the type TO must store. Per-run, like UserSigs. *)
+type
+  TValueName = record Name: ShortString; Typ: PTerm; end;
+  (* Defining words: a colon definition whose body uses CREATE. Invoking one
+     consumes per Consume, reads a name, and registers that name with Created
+     (the effect of the word the defining word builds). Per-run. *)
+  TDefWord = record Name: ShortString; Consume, Created: PEffect; end;
+
+(* The working declarations of the unit being checked, and the persistent context
+   carried across gated units (the P-prefixed arrays). Lookups search the working
+   arrays first, then the persistent ones, so the incremental gate never has to
+   copy the accumulated declarations into the working tables on each unit (which
+   would restore the quadratic cost). CheckProgram leaves the persistent arrays
+   empty and uses only the working arrays. See the design note in V2-SPEC.md. *)
 var
   UserSigs: array of TSig;
+  ValueNames: array of TValueName;
+  DefWords: array of TDefWord;
+  (* The persistent arrays grow one entry per committed definition across a whole
+     session, so each tracks its used length separately and over-allocates
+     (capacity doubling), keeping commits amortized O(1) instead of copying the
+     whole array on every append. Readers use the N counters, not Length/High. *)
+  PUserSigs: array of TSig;
+  PTypeTable: array of TTypeDesc;
+  PValueNames: array of TValueName;
+  PDefWords: array of TDefWord;
+  PUserSigsN, PTypeTableN, PValueNamesN, PDefWordsN: Integer;
+  (* the running top-level effect, frozen and carried forward; nil = empty *)
+  PAccStack: PEffect;
+  (* the running effect of the unit CheckUnit just accepted, held in the per-run
+     arena until CommitUnit folds it in or the next ResetTypes discards it *)
+  StagedRun: PEffect;
+  (* reset base, captured after the prelude and baked library load *)
+  BaseUserSigsN, BaseValueNamesN, BaseDefWordsN: Integer;
+  BaseTypeTable: array of TTypeDesc;
+  BaseAccStack: PEffect;
+  BaseTmplN, BaseTmplEffN: Integer;
 
 procedure AddUserSig(const name: ShortString; eff: PEffect);
 begin
@@ -738,26 +864,21 @@ function LookupSig(const name: ShortString): PEffect;
 var i: Integer; up: ShortString;
 begin
   up := UpperCase(name);
-  (* a later user definition shadows an earlier one and the core table *)
+  (* a later user definition shadows an earlier one and the core table; the
+     working unit shadows the persistent context, which shadows the core *)
   for i := High(UserSigs) downto 0 do
     if UserSigs[i].Name = up then Exit(UserSigs[i].Eff);
+  for i := PUserSigsN - 1 downto 0 do
+    if PUserSigs[i].Name = up then Exit(PUserSigs[i].Eff);
   for i := 0 to High(Sigs) do
     if Sigs[i].Name = up then Exit(Sigs[i].Eff);
   Result := nil;
 end;
 
-(* Names created by VALUE, with the type TO must store. Per-run, like UserSigs. *)
+(* While composing the pre-DOES> part of a defining word, CREATE neither reads
+   a name nor pushes an address: the name is supplied when the defining word is
+   later invoked. Outside that, CREATE is a top-level defining action. *)
 var
-  ValueNames: array of record Name: ShortString; Typ: PTerm; end;
-
-  (* Defining words: a colon definition whose body uses CREATE. Invoking one
-     consumes per Consume, reads a name, and registers that name with Created
-     (the effect of the word the defining word builds). Per-run. *)
-  DefWords: array of record Name: ShortString; Consume, Created: PEffect; end;
-
-  (* While composing the pre-DOES> part of a defining word, CREATE neither reads
-     a name nor pushes an address: the name is supplied when the defining word is
-     later invoked. Outside that, CREATE is a top-level defining action. *)
   CreateIsNoName: Boolean = False;
 
 procedure AddDefWord(const name: ShortString; cons, crea: PEffect);
@@ -775,6 +896,9 @@ begin
   for i := High(DefWords) downto 0 do
     if DefWords[i].Name = up then
     begin cons := DefWords[i].Consume; crea := DefWords[i].Created; Exit(True); end;
+  for i := PDefWordsN - 1 downto 0 do
+    if PDefWords[i].Name = up then
+    begin cons := PDefWords[i].Consume; crea := PDefWords[i].Created; Exit(True); end;
   Result := False;
 end;
 
@@ -861,6 +985,8 @@ begin
   up := UpperCase(name);
   for i := High(ValueNames) downto 0 do
     if ValueNames[i].Name = up then begin t := ValueNames[i].Typ; Exit(True); end;
+  for i := PValueNamesN - 1 downto 0 do
+    if PValueNames[i].Name = up then begin t := PValueNames[i].Typ; Exit(True); end;
   Result := False;
 end;
 
@@ -2057,26 +2183,13 @@ begin
   Result := True;
 end;
 
-function CheckProgram(const Src: AnsiString; out EffStr: AnsiString;
+(* The statement loop shared by the whole-program and incremental entry points:
+   dispatch each top-level token to the matching parser, composing phrases onto
+   run, and require the return stack to be balanced at the end. *)
+function RunTokens(const toks: array of ShortString; n: Integer; run: PEffect;
   out ErrMsg: AnsiString): Boolean;
-var
-  toks: array[0..4095] of ShortString;
-  n, i: Integer;
-  run: PEffect;
-  st: ShortString;
+var i: Integer; st: ShortString;
 begin
-  ResetTypes;
-  BuildTemplates;
-  SetLength(UserSigs, 0);
-  SetLength(ValueNames, 0);
-  SetLength(DefWords, 0);
-  CreateIsNoName := False;
-  RetReset;
-  ClearLocals;
-  EffStr := ''; ErrMsg := ''; UnifyErr := '';
-  SplitTokens(Src, toks, n);
-
-  run := IdentityEffect;
   i := 0;
   while i < n do
   begin
@@ -2110,9 +2223,199 @@ begin
               ' item(s) left by >R with no matching R>';
     Exit(False);
   end;
+  Result := True;
+end;
+
+function CheckProgram(const Src: AnsiString; out EffStr: AnsiString;
+  out ErrMsg: AnsiString): Boolean;
+var
+  toks: array[0..4095] of ShortString;
+  n: Integer;
+  run: PEffect;
+begin
+  ResetTypes;
+  BuildTemplates;
+  SetLength(UserSigs, 0);
+  SetLength(ValueNames, 0);
+  SetLength(DefWords, 0);
+  CreateIsNoName := False;
+  RetReset;
+  ClearLocals;
+  EffStr := ''; ErrMsg := ''; UnifyErr := '';
+  SplitTokens(Src, toks, n);
+
+  run := IdentityEffect;
+  if not RunTokens(toks, n, run, ErrMsg) then Exit(False);
 
   EffStr := EffectStr(run);
   Result := True;
+end;
+
+procedure InitUnitContext;
+begin
+  PUserSigsN := 0;
+  PTypeTableN := 0;
+  PValueNamesN := 0;
+  PDefWordsN := 0;
+  PAccStack := nil;
+  StagedRun := nil;
+end;
+
+function CheckUnit(const UnitSrc: AnsiString; out EffStr: AnsiString;
+  out ErrMsg: AnsiString): Boolean;
+var
+  toks: array[0..4095] of ShortString;
+  n, i: Integer;
+  run: PEffect;
+begin
+  (* A fresh per-run arena: ResetTypes frees the previous unit's inference terms
+     and clears the bindings and the (per-run) TypeTable. The persistent context
+     lives in the template arena and survives. *)
+  ResetTypes;
+  BuildTemplates;
+  (* The working word/value/defining-word tables start empty; their lookups fall
+     back to the persistent context, so there is no per-unit copy of the whole
+     accumulated set (which would reintroduce the quadratic cost). The type table
+     is the exception: tkObj carries an index into one contiguous table, so the
+     persistent types must be present at their own indices. They are copied in
+     with independent method arrays (a unit may attach or overwrite a method),
+     but this is bounded by the type count, which is small, not by the far larger
+     number of plain definitions. *)
+  SetLength(UserSigs, 0);
+  SetLength(ValueNames, 0);
+  SetLength(DefWords, 0);
+  SetLength(TypeTable, PTypeTableN);
+  for i := 0 to PTypeTableN - 1 do
+  begin
+    TypeTable[i].Name := PTypeTable[i].Name;
+    TypeTable[i].Parent := PTypeTable[i].Parent;
+    TypeTable[i].Sealed := PTypeTable[i].Sealed;
+    TypeTable[i].Methods := Copy(PTypeTable[i].Methods, 0, Length(PTypeTable[i].Methods));
+  end;
+  CreateIsNoName := False;
+  RetReset;
+  ClearLocals;
+  EffStr := ''; ErrMsg := ''; UnifyErr := '';
+  SplitTokens(UnitSrc, toks, n);
+
+  (* Seed the running stack from the accumulated top-level effect, so composition
+     continues where the last accepted unit left off. By associativity this gives
+     the same result as composing the whole program at once. *)
+  if PAccStack = nil then run := IdentityEffect
+  else run := Instantiate(PAccStack);
+  if not RunTokens(toks, n, run, ErrMsg) then Exit(False);
+
+  EffStr := EffectStr(run);
+  StagedRun := run;
+  Result := True;
+end;
+
+procedure CommitUnit;
+var i, j, prevN, oldTypeN: Integer; prevMethods: array of TMethodDef;
+begin
+  (* Append the unit's new signatures, frozen. The working tables hold only this
+     unit's additions (lookups fall back to the persistent context), so every
+     working entry is new and holds per-run terms safe to freeze. The persistent
+     arrays over-allocate and grow by their N counters, so appending stays
+     amortized O(1) rather than copying the whole array on every definition. *)
+  for i := 0 to High(UserSigs) do
+  begin
+    if PUserSigsN >= Length(PUserSigs) then
+      SetLength(PUserSigs, 16 + Length(PUserSigs) * 2);
+    PUserSigs[PUserSigsN].Name := UserSigs[i].Name;
+    PUserSigs[PUserSigsN].Eff := FreezeEffect(UserSigs[i].Eff);
+    Inc(PUserSigsN);
+  end;
+  for i := 0 to High(ValueNames) do
+  begin
+    if PValueNamesN >= Length(PValueNames) then
+      SetLength(PValueNames, 16 + Length(PValueNames) * 2);
+    PValueNames[PValueNamesN].Name := ValueNames[i].Name;
+    PValueNames[PValueNamesN].Typ := FreezeTerm(ValueNames[i].Typ);
+    Inc(PValueNamesN);
+  end;
+  for i := 0 to High(DefWords) do
+  begin
+    if PDefWordsN >= Length(PDefWords) then
+      SetLength(PDefWords, 16 + Length(PDefWords) * 2);
+    PDefWords[PDefWordsN].Name := DefWords[i].Name;
+    PDefWords[PDefWordsN].Consume := FreezeEffect(DefWords[i].Consume);
+    PDefWords[PDefWordsN].Created := FreezeEffect(DefWords[i].Created);
+    Inc(PDefWordsN);
+  end;
+
+  (* Fold the type table back in. A method already carried over from the
+     persistent table keeps its frozen pointer (pointer-equal to the previous
+     entry); a method this unit added or overwrote in place holds a per-run
+     effect and is frozen now. Only per-run terms are ever frozen, never an
+     already-frozen template term (re-freezing one would misread the per-run
+     bindings its ids collide with). Types are few, so the table is sized exactly
+     rather than doubled. *)
+  oldTypeN := PTypeTableN;
+  if Length(TypeTable) > Length(PTypeTable) then
+    SetLength(PTypeTable, Length(TypeTable));
+  for i := 0 to High(TypeTable) do
+  begin
+    if i < oldTypeN then
+    begin
+      prevMethods := PTypeTable[i].Methods;
+      prevN := Length(prevMethods);
+    end
+    else
+    begin
+      prevMethods := nil;
+      prevN := 0;
+    end;
+    PTypeTable[i].Name := TypeTable[i].Name;
+    PTypeTable[i].Parent := TypeTable[i].Parent;
+    PTypeTable[i].Sealed := TypeTable[i].Sealed;
+    SetLength(PTypeTable[i].Methods, Length(TypeTable[i].Methods));
+    for j := 0 to High(TypeTable[i].Methods) do
+    begin
+      PTypeTable[i].Methods[j].Sel := TypeTable[i].Methods[j].Sel;
+      if (j < prevN) and (TypeTable[i].Methods[j].Eff = prevMethods[j].Eff) then
+        PTypeTable[i].Methods[j].Eff := prevMethods[j].Eff
+      else
+        PTypeTable[i].Methods[j].Eff := FreezeEffect(TypeTable[i].Methods[j].Eff);
+    end;
+  end;
+  PTypeTableN := Length(TypeTable);
+
+  (* Carry the running top-level stack forward. *)
+  if StagedRun <> nil then PAccStack := FreezeEffect(StagedRun);
+  StagedRun := nil;
+end;
+
+procedure CaptureUnitBase;
+begin
+  BaseUserSigsN := PUserSigsN;
+  BaseValueNamesN := PValueNamesN;
+  BaseDefWordsN := PDefWordsN;
+  (* The base type table shares its frozen (immutable) method arrays. *)
+  BaseTypeTable := Copy(PTypeTable, 0, PTypeTableN);
+  BaseAccStack := PAccStack;
+  BaseTmplN := TmplArenaN;
+  BaseTmplEffN := TmplEffArenaN;
+end;
+
+procedure ResetUnitContext;
+var k: Integer;
+begin
+  (* Free the template terms frozen for user declarations past the base, then drop
+     the persistent context back to the captured base. The arena capacity is kept;
+     only the used counts shrink, so the base terms below the watermark survive. *)
+  for k := BaseTmplN to TmplArenaN - 1 do Dispose(TmplArena[k]);
+  TmplArenaN := BaseTmplN;
+  for k := BaseTmplEffN to TmplEffArenaN - 1 do Dispose(TmplEffArena[k]);
+  TmplEffArenaN := BaseTmplEffN;
+  PUserSigsN := BaseUserSigsN;
+  PValueNamesN := BaseValueNamesN;
+  PDefWordsN := BaseDefWordsN;
+  SetLength(PTypeTable, Length(BaseTypeTable));
+  for k := 0 to High(BaseTypeTable) do PTypeTable[k] := BaseTypeTable[k];
+  PTypeTableN := Length(BaseTypeTable);
+  PAccStack := BaseAccStack;
+  StagedRun := nil;
 end;
 
 end.

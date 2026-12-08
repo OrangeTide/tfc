@@ -729,7 +729,8 @@ Progress:
   Known limitation at the time: the accepted-source context is re-checked in
   full on each unit (quadratic over a long session). A second one, a
   runtime-error desync between the checker's model and the engine's stack, was
-  closed later (see the rollback note below).
+  closed later (see the rollback note below). The quadratic re-check was closed
+  too (see the incremental-check note below).
 - **Memory and defining words added to the typed core.** A parametric `Addr a`
   term joins the type language, unified by its element type. Typed dereference
   `@ ( (Addr a) -- a )` and `! ( a (Addr a) -- )`, plus `+!` `C@` `C!` `F@` `F!`
@@ -911,6 +912,67 @@ Progress:
   needed there. Guarded by `tests/faults.sh` (run by `make check`): a consuming
   fault, a string fault (so a use-after-free would surface), and a push-only
   fault all leave the prior stack intact.
+
+### Incremental re-check of the accepted context (done)
+
+Implemented as the freeze-to-template approach below. After it, the checker's own
+contribution is linear: the N=1600 file dropped from 6.95s to 0.12s, and across
+200 to 12800 definitions the v2 time tracks the gate-free v1 engine closely (the
+residual superlinear growth is the engine's own dictionary lookup during
+compilation, present in v1 too, not the type gate). `CheckProgram` is kept as the
+standalone whole-program entry point the `tctest` driver uses; the gate calls the
+incremental `CheckUnit`/`CommitUnit` instead.
+
+The gate's cost was quadratic over a session. `RunProtected` called
+`CheckProgram(V2Accepted + V2Pending)` once per accepted unit, and
+`CheckProgram` begins with `ResetTypes` and then re-parses and re-infers the
+whole accumulated source. So unit N pays again for units 1..N-1. Measured on a
+file of trivial definitions: 200 defs 0.24s, 400 0.98s, 800 2.94s, 1600 6.95s,
+scaling with N squared. A large baked library pays this at every boot.
+
+The fix is to check only the new unit, carrying the checker's context forward
+between units instead of rebuilding it. The obstacle is memory lifetime. The
+context the next unit needs (`UserSigs`, `TypeTable` methods, `ValueNames`,
+`DefWords`, and the accumulated top-level stack) is all built in the per-run
+arena (`TermArena`, `EffArena`) that `ResetTypes` frees. Simply not resetting is
+not enough, because the running arena also holds every transient inference term
+from every past unit, so it would grow without bound and keep live bindings
+alive across unit boundaries.
+
+Chosen approach: freeze-to-template. Keep checking each unit in a fresh per-run
+arena, exactly as today, so the per-unit inference stays pure and the
+fresh-arena invariant we rely on is preserved. On accept, freeze the unit's new
+declarations and the new accumulated top-level stack into the persistent
+template arena (`TmplArena`/`TmplEffArena`), the same store `BuildTemplates` and
+`Instantiate` already use for the core and user signatures. The next unit seeds
+its run from the frozen stack (re-instantiated, so shared variables keep their
+identity) and sees the frozen declarations. Each unit then costs
+O(unit + current stack depth) rather than O(all accepted source).
+
+Mechanics:
+- A `FreezeEffect` (and `FreezeTerm`/`FreezeStack`) that deep-copies a resolved
+  effect into the template arena, remapping its remaining free element and row
+  variables to template numbering. This is the template-building analogue of
+  `ApplyEffect`; it leans on the existing `TNewTerm`/`TBase`/`TElem` builders.
+- A persistent context: frozen `UserSigs`, `TypeTable`, `ValueNames`,
+  `DefWords`, and a frozen `AccStack` (the accepted top-level stack). A
+  `CheckUnit(const Unit)` entry point resets only the per-run arena, re-seeds
+  `run` from `Instantiate(AccStack)`, pre-loads the frozen context, checks the
+  one unit, and on success re-freezes the updated context and `AccStack`.
+- Transactional rollback. A unit can be rejected (type error) or type-check and
+  then fault at runtime. Both must leave the persistent context untouched. The
+  context is only re-frozen on a fully successful unit, and a checkpoint (the
+  array lengths plus the saved `AccStack` pointer) lets `RunProtected` restore it
+  if `V2RunPending` faults, coordinated with the existing data-stack rollback.
+- Base and reset. After the prelude and baked library load, the frozen context
+  is captured as a base (alongside `V2BaseAccepted`), so `ResetEngine` drops user
+  declarations back to that base. `CheckProgram` stays as the standalone
+  whole-program entry point `tctest` drives, unchanged.
+
+Memory: the per-run arena is reclaimed each unit as it is now; the template
+arena grows only with surviving declarations, bounded by program size, not by
+session length. Risk sits in `FreezeEffect` and the checkpoint, not in the
+unifier.
 
 Deferred runtime-change candidates (need engine work, not just the checker):
 - **Alias-safe loop index.** tfc's `I`/`J` read a fixed return-stack slot

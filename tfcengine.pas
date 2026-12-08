@@ -6789,10 +6789,12 @@ begin
   V2GateEnabled := True;
   V2Accepted := '';
   V2Pending := '';
+  InitUnitContext;
   LoadUserLib;
   (* The accepted context now holds the baked library; keep it as the base so a
      ResetEngine returns to it rather than to an empty context. *)
   V2BaseAccepted := V2Accepted;
+  CaptureUnitBase;
   (* Remember the pristine state so ResetEngine can return to it. *)
   BaseForthHead := ForthWordList^.Head;
   BaseHeapPtr := HeapPtr;
@@ -7044,25 +7046,30 @@ begin
     (* still inside a definition: keep gathering lines, run nothing yet *)
     if V2DefDepth(V2Pending) > 0 then Exit(rrOk);
 
-    (* a complete unit: type-check it with all prior source as context *)
+    (* a complete unit: type-check it against the persistent context (the prior
+       accepted source, carried forward incrementally rather than re-checked). *)
     if Trim(V2Pending) <> '' then
-      if not CheckProgram(V2Accepted + #10 + V2Pending, eff, errmsg) then
+      if not CheckUnit(V2Pending, eff, errmsg) then
       begin
         WriteLn(EngineOut, 'TYPE ERROR: ', errmsg);
         V2Pending := '';
         Exit(rrError);
       end;
 
-    (* accepted: snapshot the stack, run it, then fold it into the context. On a
-       runtime fault the unit is rolled back whole, so the engine stays in step
-       with the checker (which never added the failed unit to its context). *)
+    (* accepted by the checker: snapshot the stack, run it, then commit the unit
+       into the persistent context. On a runtime fault the unit is rolled back
+       whole and never committed, so the engine stays in step with the checker. *)
     SavedDSP := DSP;
     SetLength(snap, SavedDSP);
     for snapIdx := 1 to SavedDSP do snap[snapIdx - 1] := CloneValue(DStack[snapIdx]);
     Result := rrOk;
     try
       V2RunPending;
-      if Trim(V2Pending) <> '' then V2Accepted := V2Accepted + #10 + V2Pending;
+      if Trim(V2Pending) <> '' then
+      begin
+        CommitUnit;
+        V2Accepted := V2Accepted + #10 + V2Pending;
+      end;
       for snapIdx := 0 to High(snap) do FreeValue(snap[snapIdx]);   (* success: snapshot unused *)
     except
       on E: EUnknownWord do
@@ -7272,6 +7279,7 @@ begin
   ResetAfterError(0);
   V2Accepted := V2BaseAccepted;   (* keep the baked library; drop user source *)
   V2Pending := '';
+  ResetUnitContext;               (* drop the checker's user declarations to base *)
   CompilePtr := 0;
   BranchFixupCount := 0;
   CompMethodType := -1;
