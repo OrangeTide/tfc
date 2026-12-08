@@ -592,6 +592,76 @@ begin
   Result := InstEffect(tmpl);
 end;
 
+(* A fresh copy with each distinct element variable replaced by a rigid skolem:
+   a sentinel object with a unique out-of-range id, which unifies only with
+   itself and with a flexible variable, never with a concrete type or a second
+   skolem. Row variables are left flexible (renamed like Instantiate), so stack
+   rows still reconcile normally. Used by override conformance to pin the parent
+   signature while the override instantiates flexibly, so the override is
+   accepted only when it is equal to or more general than the parent: a concrete
+   type where the parent had a variable fails to unify with the skolem, and
+   collapsing two parent variables fails because their skolems differ. *)
+var
+  SkElem: array of record Old: Integer; Obj: PTerm; end;
+  SkolemNext: Integer;
+
+function SkMapElem(oldId: Integer): PTerm;
+var i: Integer;
+begin
+  for i := 0 to High(SkElem) do
+    if SkElem[i].Old = oldId then Exit(SkElem[i].Obj);
+  Dec(SkolemNext);                 (* negative, out of TypeTable range *)
+  SetLength(SkElem, Length(SkElem) + 1);
+  SkElem[High(SkElem)].Old := oldId;
+  SkElem[High(SkElem)].Obj := MkObj(SkolemNext);
+  Result := SkElem[High(SkElem)].Obj;
+end;
+
+function InstTermSk(t: PTerm): PTerm; forward;
+
+function InstStackSk(const s: TStackType): TStackType;
+var i: Integer;
+begin
+  Result.Row := MapRow(s.Row);
+  SetLength(Result.Elems, Length(s.Elems));
+  for i := 0 to High(s.Elems) do Result.Elems[i] := InstTermSk(s.Elems[i]);
+end;
+
+function InstEffectSk(e: PEffect): PEffect;
+begin
+  Result := NewEffect(InstStackSk(e^.Inp), InstStackSk(e^.Outp));
+end;
+
+function InstTermSk(t: PTerm): PTerm;
+begin
+  case t^.Kind of
+    tkElemVar: Result := SkMapElem(t^.VarId);
+    tkQuot: Result := MkQuot(InstEffectSk(t^.QEff));
+    tkAddr: Result := MkAddr(InstTermSk(t^.Elem));
+    tkVec: Result := MkVec(InstTermSk(t^.Elem));
+  else
+    Result := t;
+  end;
+end;
+
+function SkolemInstantiate(tmpl: PEffect): PEffect;
+begin
+  SetLength(SkElem, 0);
+  SetLength(InstRow, 0);           (* rows renamed fresh and left flexible *)
+  Result := InstEffectSk(tmpl);
+end;
+
+(* Override conformance: the parent signature must be an instance of the
+   override, so the override is equal to or more general than the parent. The
+   override instantiates with flexible variables, the parent with rigid skolems;
+   unification (invariant, no object widening) then succeeds only for a
+   conforming override. *)
+function OverrideConforms(overrideEff, parentEff: PEffect): Boolean;
+begin
+  Result := UnifyEffectInvariant(Instantiate(overrideEff),
+                                 SkolemInstantiate(parentEff));
+end;
+
 (* Replace every Self term in a (freshly instantiated) effect with a concrete
    object type. Used at a selector call site to bind Self to the static receiver
    type, so an inherited method that returns Self reports the child type. Element
@@ -1131,7 +1201,10 @@ begin
     tkBase: Result := BaseStr(t^.Base);
     tkElemVar: Result := ElemName(t^.VarId);
     tkQuot: Result := '( ' + StackStr(t^.QEff^.Inp) + '-- ' + StackStr(t^.QEff^.Outp) + ')';
-    tkObj: Result := TypeTable[t^.ObjId].Name;
+    tkObj: if (t^.ObjId >= 0) and (t^.ObjId <= High(TypeTable)) then
+             Result := TypeTable[t^.ObjId].Name
+           else
+             Result := '<any>';   (* a skolemized conformance variable *)
     tkAddr: Result := '(Addr ' + TermStr(t^.Elem) + ')';
     tkVec: Result := '(Vector ' + TermStr(t^.Elem) + ')';
     tkSelf: Result := 'Self';
@@ -2366,16 +2439,18 @@ begin
      would run it unsoundly (for example a parent getter typed `-- Int` whose
      child override returns a String).
 
-     The test is invariant unification of fresh instances, not string equality: an
-     inherited entry shares the parent's stored effect, whose row carries its own
-     refinement, so a contract-equivalent override (a SUPER-chained constructor,
-     say) can print differently while still unifying. Unification tolerates that
-     while still rejecting a real type divergence. (It does admit an override that
-     only specializes a polymorphic parent method; tightening to full
-     equal-or-more-general conformance is a later refinement.) *)
+     The test is one-directional: the override must be equal to or more general
+     than the parent signature, so the parent is an instance of the override.
+     The override instantiates with flexible variables, the parent with rigid
+     skolems (see OverrideConforms). An inherited entry shares the parent's
+     stored effect, whose row carries its own refinement, and rows stay flexible
+     in the check, so a contract-equivalent override (a SUPER-chained
+     constructor, say) still conforms. An override that specializes a polymorphic
+     parent method, a concrete type where the parent had a variable, now fails,
+     closing that hole. *)
   newEff := ApplyEffect(body);
   if FindMethod(id, sel, prevEff) then
-    if not UnifyEffectInvariant(Instantiate(newEff), Instantiate(prevEff)) then
+    if not OverrideConforms(newEff, prevEff) then
     begin
       err := 'method ' + tname + ' ' + sel + ' does not match the signature it ' +
              'overrides: has ' + EffectStr(newEff) + ', expected ' +

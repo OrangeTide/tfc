@@ -249,6 +249,13 @@ begin
                 + 'OBJECT B EXTENDS A FIELD .Y ( Int ) END-OBJECT  '
                 + 'M: B .get { self } self .X 1 + ;  B NEW .get',
                   '( R -- R Int )');
+  (* an override that is equally polymorphic conforms: parent .echo returns its
+     argument unchanged ( a -- a ), and the child does the same *)
+  Ok('obj-override-general','OBJECT A FIELD .X ( Int ) END-OBJECT  '
+                + 'M: A .echo { x self } x ;  '
+                + 'OBJECT B EXTENDS A FIELD .Y ( Int ) END-OBJECT  '
+                + 'M: B .echo { x self } x ;  5 B NEW .echo',
+                  '( R -- R Int )');
 
   (* negatives *)
   Bad('obj-nonobj',  '5 .X');                           (* receiver not an object *)
@@ -275,6 +282,13 @@ begin
                 + 'M: A .get { self } self .X ;  '
                 + 'OBJECT B EXTENDS A FIELD .Y ( Int ) END-OBJECT  '
                 + 'M: B .get { self } "oops" ;');
+  (* a specializing override is now rejected: parent .echo is polymorphic
+     ( a -- a ), and the child pins it to Int ( Int -- Int ). A call typed at the
+     parent could pass a non-Int and dispatch to the Int override. *)
+  Bad('obj-override-specialize','OBJECT A FIELD .X ( Int ) END-OBJECT  '
+                + 'M: A .echo { x self } x ;  '
+                + 'OBJECT B EXTENDS A FIELD .Y ( Int ) END-OBJECT  '
+                + 'M: B .echo { x self } x 1 + ;');
 
   (* --- object subtype polymorphism: a child is accepted where a parent input
      is expected (input-only, concrete object types; widening fixes the result

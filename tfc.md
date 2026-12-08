@@ -569,7 +569,11 @@ M: CIRCLE .area { self } self .R self .R * ;
 
 `OBJECT CHILD EXTENDS PARENT ...` derives a type. The child's fields follow the
 parent's, so inherited getters and methods work on a child handle. A method
-defined on the child with a selector the parent also has overrides it.
+defined on the child with a selector the parent also has overrides it. Because
+dispatch picks the method by the receiver's runtime type while the checker types
+a selector by its static type, an override must be equal to or more general than
+the one it replaces. Returning a different type, or pinning a polymorphic method
+to a concrete one, is rejected at `M:`.
 
 ```
 OBJECT POINT3 EXTENDS POINT

@@ -950,11 +950,26 @@ Progress:
   unification of fresh instances, not string equality: an inherited entry shares
   the parent's stored effect, whose row carries its own refinement, so a
   contract-equivalent override (a SUPER-chained constructor) can print
-  differently yet still unify. This accepts the legitimate cases and rejects a
-  real type divergence. It still admits an override that only specializes a
-  polymorphic parent method; tightening to full equal-or-more-general conformance
-  is a later refinement. Covered by `tctest` cases (`obj-override-ok`,
+  differently yet still conform. This accepts the legitimate cases and rejects a
+  real type divergence. Covered by `tctest` cases (`obj-override-ok`,
   `obj-override-clash`).
+- **Override conformance tightened to equal-or-more-general.** The first cut
+  used symmetric invariant unification, which also admitted an override that
+  specialized a polymorphic parent method (a concrete type where the parent had
+  a variable), unsound under dynamic dispatch: a call typed at the parent could
+  pass a non-`Int` and reach an `Int`-only override. The check is now
+  one-directional (`OverrideConforms`): the override instantiates with flexible
+  variables, the parent with rigid skolems (each distinct parent element variable
+  becomes a sentinel object with a unique out-of-range id, which unifies only
+  with itself or a flexible variable). Unification then succeeds only when the
+  parent is an instance of the override, so the override must be equal to or more
+  general than the parent. A concrete type against a parent variable fails to
+  unify with the skolem, and collapsing two parent variables fails because their
+  skolems differ. Rows stay flexible, so the row-refinement reconciliation the
+  `SUPER`-chained constructor relies on still works and `obj-super` keeps passing.
+  Covered by new `tctest` cases: `obj-override-general` (an equally polymorphic
+  override accepted) and `obj-override-specialize` (a parent `( a -- a )` pinned
+  to `( Int -- Int )` rejected).
 - **Quotation types in annotations added.** The annotation grammar now parses a
   nested stack effect as a quotation type, the Stage 0 extension the container
   note deferred. A parenthesized group whose head is not a container constructor
