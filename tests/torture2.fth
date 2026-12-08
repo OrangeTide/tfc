@@ -97,6 +97,10 @@ ANSWER 42 = T?
 "hi" RID STRLEN 2 = T?
 : GACROSS ( n -- n ) >R 3 0 DO LOOP R> ;
 7 GACROSS 7 = T?
+\ the loop index has its own control stack: a >R in the body cannot alias I, so
+\ the sum of indices is 0+1+2+3 (6), not 4 copies of the stashed 99
+: ISUM ( Int -- Int ) 0 SWAP 0 DO 99 >R I + R> DROP LOOP ;
+4 ISUM 6 = T?
 
 \ named locals { ... }
 : AVG { a b } a b + 2 / ;

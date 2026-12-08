@@ -292,9 +292,9 @@ an `Int`:
 5 DSUM .          \ 10  (0+1+2+3+4)
 ```
 
-`I` and `J` may not be used while items sit on the return stack, because they
-read a fixed return-stack slot at runtime and would alias a stashed value (see
-Return stack).
+`I` and `J` read the loop index from a dedicated loop-control stack, separate
+from the return stack, so they stay correct even while items are stashed on the
+return stack with `>R` inside the loop body (see Return stack).
 
 ## Locals (named arguments)
 
@@ -345,8 +345,9 @@ The return stack is scratch space within a single definition, quotation, or
 top-level phrase. It must be empty at each of those boundaries, both arms of an
 `IF` must leave it the same, and a loop body must leave it unchanged. It may stay
 non-empty across a control structure, as in `>R ... DO ... LOOP ... R>`. `R>` or
-`R@` on an empty return stack is an error, and `I`/`J` are rejected while it is
-non-empty.
+`R@` on an empty return stack is an error. `I` and `J` are unaffected by the
+return stack: the loop index lives on its own control stack, so a `>R` in the
+loop body cannot alias it.
 
 ## Error handling
 

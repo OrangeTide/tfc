@@ -415,6 +415,13 @@ var
   RStack: array[1..MAX_STACK] of TForthValue;
   RSP: Integer = 0;
 
+  (* Loop-control stack: the index and limit of each active DO/LOOP, innermost on
+     top. Kept separate from the return stack so a user >R inside a loop body
+     cannot alias the index: I/J read here, not from RStack. Entries are plain
+     integers, so they need no cloning or freeing. *)
+  LoopStack: array[0..MAX_STACK - 1] of record Idx, Lim: Integer; end;
+  LoopSP: Integer = 0;
+
   (* Locals frames: named arguments bound on word entry.  LocalsStack holds the
      values; LocalBase is the base of the current frame; LBaseStack saves the
      caller's base so recursion and nested calls each get their own frame. *)
@@ -876,39 +883,36 @@ var
 begin
   StartVal := PopD;
   LimitVal := PopD;
-  PushR(LimitVal);
-  PushR(StartVal);
+  if LoopSP >= MAX_STACK then raise Exception.Create('Loop Stack Overflow');
+  LoopStack[LoopSP].Idx := StartVal.IntVal;
+  LoopStack[LoopSP].Lim := LimitVal.IntVal;
+  Inc(LoopSP);
 end;
 
 procedure OpLoop;
 var
   Target: PPWord;
-  IndexVal, LimitVal: TForthValue;
 begin
   Target := PPWord(IP^);
-  IndexVal := PopR;
-  LimitVal := PopR;
+  Inc(LoopStack[LoopSP - 1].Idx);
 
-  Inc(IndexVal.IntVal);
-
-  if IndexVal.IntVal < LimitVal.IntVal then
-  begin
-    PushR(LimitVal);
-    PushR(IndexVal);
-    IP := Target;        (* jump back to the first cell of the loop body *)
-  end
+  if LoopStack[LoopSP - 1].Idx < LoopStack[LoopSP - 1].Lim then
+    IP := Target        (* jump back to the first cell of the loop body *)
   else
+  begin
+    Dec(LoopSP);         (* loop done: drop its control entry *)
     Inc(IP);             (* skip the target cell and continue after LOOP *)
+  end;
 end;
 
 procedure OpI;
 begin
-  if RSP >= 1 then PushD(CloneValue(RStack[RSP]));
+  if LoopSP >= 1 then PushD(MakeInt(LoopStack[LoopSP - 1].Idx));
 end;
 
 procedure OpJ;
 begin
-  if RSP >= 3 then PushD(CloneValue(RStack[RSP - 2]));
+  if LoopSP >= 2 then PushD(MakeInt(LoopStack[LoopSP - 2].Idx));
 end;
 
 (* --- Implicit Type Conversion & Math --- *)
@@ -2061,7 +2065,7 @@ var
   vHandler, vProt: TForthValue;
   protXt, handlerXt: PWord;
   snap: array of TForthValue;
-  snapDSP, snapRSP, i: Integer;
+  snapDSP, snapRSP, snapLoopSP, i: Integer;
 begin
   vHandler := PopD;
   vProt := PopD;
@@ -2078,6 +2082,7 @@ begin
 
   snapDSP := DSP;
   snapRSP := RSP;
+  snapLoopSP := LoopSP;
   SetLength(snap, snapDSP);
   for i := 1 to snapDSP do snap[i - 1] := CloneValue(DStack[i]);
 
@@ -2089,6 +2094,7 @@ begin
     begin
       while DSP > 0 do begin FreeValue(DStack[DSP]); Dec(DSP); end;
       while RSP > snapRSP do begin FreeValue(RStack[RSP]); Dec(RSP); end;
+      LoopSP := snapLoopSP;    (* drop control entries of loops abandoned mid-fault *)
       for i := 1 to snapDSP do DStack[i] := snap[i - 1];   (* ownership transfers *)
       DSP := snapDSP;
       RunXtContained(handlerXt);
@@ -6814,6 +6820,7 @@ begin
     FreeValue(DStack[i]);
   DSP := SavedDSP;
   RSP := 0;
+  LoopSP := 0;
   State := 0;
   TargetCompiling := False;
   TCActive := False;

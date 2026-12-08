@@ -912,6 +912,23 @@ Progress:
   needed there. Guarded by `tests/faults.sh` (run by `make check`): a consuming
   fault, a string fault (so a use-after-free would surface), and a push-only
   fault all leave the prior stack intact.
+- **Alias-safe loop index added.** `DO`/`LOOP`/`I`/`J` kept the loop index and
+  limit on the return stack, so a user `>R` inside a loop body aliased the index
+  (`3 0 DO 99 >R I . R> DROP LOOP` printed `99 99 99`). The v2 engine now keeps
+  them on a dedicated loop-control stack the return stack cannot touch: `OpDo`
+  pushes an (index, limit) pair, `OpLoop` steps and pops it, and `I`/`J` read the
+  innermost and next-outer index from it. A dedicated stack was chosen over the
+  `LocalsStack` the deferred note suggested, because a loop is not a word-entry
+  frame and reusing one would force `LocalBase`/`PUSH-LOCAL` index shifts; the
+  separate stack is the classic Forth approach and entangles nothing. The control
+  entries are plain integers (no cloning or freeing), and `ResetAfterError` and
+  `RECOVER` reset or restore the loop-stack depth alongside the other stacks, so a
+  fault mid-loop cannot leave a stale entry. With the aliasing gone, the checker's
+  rule that rejected `I`/`J` while the return-stack model is non-empty is lifted;
+  the same program now prints `0 1 2`. The frozen v1 engine keeps the old
+  behavior. Covered by a flipped `tctest` case (`rs-i-stash`, now an accept) and a
+  runtime regression in `tests/torture2.fth` that sums loop indices through a
+  body `>R`.
 
 ### Incremental re-check of the accepted context (done)
 
@@ -975,12 +992,6 @@ session length. Risk sits in `FreezeEffect` and the checkpoint, not in the
 unifier.
 
 Deferred runtime-change candidates (need engine work, not just the checker):
-- **Alias-safe loop index.** tfc's `I`/`J` read a fixed return-stack slot
-  (`OpI` returns `RStack[RSP]`), so a user `>R` inside a loop aliases the index
-  (`3 0 DO 99 >R I . R> DROP LOOP` prints `99 99 99`). The checker currently
-  rejects `I`/`J` while the return-stack model is non-empty. StrongForth avoids
-  the hazard by storing the index in a frame (its `I`/`J` are locals). tfc has a
-  separate `LocalsStack` that `>R` cannot touch, so v2's `DO`/`LOOP`/`I`/`J`
-  could be reimplemented to keep the index there and read it by frame, after
-  which the checker restriction could be relaxed. This is an engine change to hot
-  control-flow paths, so it is kept separate from the type work.
+- The alias-safe loop index was the one item here; it is now done (see the
+  "Alias-safe loop index added" progress entry above). No runtime-change
+  candidates remain open.

@@ -398,6 +398,10 @@ begin
   (* and across a loop, as long as the body is neutral *)
   Ok('rs-across-do',': G ( n -- n ) >R 3 0 DO LOOP R> ;  7 G',
                    '( R -- R Int )');
+  (* the loop index is on its own control stack, not the return stack, so I may
+     be read even while a >R item is stashed in the body (no aliasing) *)
+  Ok('rs-i-stash', ': H ( n -- ) 0 DO 9 >R I DROP R> DROP LOOP ;  5 H',
+                   '( R -- R )');
 
   (* negatives *)
   Bad('rs-leak',    ': BADR 5 >R ;');               (* unbalanced at ; *)
@@ -406,7 +410,6 @@ begin
   Bad('rs-if-leak', ': BADR ( f -- ) IF 5 >R THEN ;'); (* then arm leaks a stash *)
   Bad('rs-if-type', ': BADR ( f -- ) IF 1 >R ELSE "x" >R THEN R> DROP ;'); (* arms differ *)
   Bad('rs-do-leak', ': BADR ( n -- ) 0 DO 5 >R LOOP ;');  (* body not RS-neutral *)
-  Bad('rs-i-stash', ': BADR ( n -- ) 0 DO 9 >R I DROP R> DROP LOOP ;'); (* I while stashed *)
   Bad('rs-quot-leak','[: 5 >R ;]');                 (* quotation leaks a stash *)
   Bad('rs-top-leak','5 >R');                        (* top-level unbalanced *)
 

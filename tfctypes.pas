@@ -1706,10 +1706,9 @@ begin
     end
     else if (utok = 'I') or (utok = 'J') then
     begin
-      (* I and J read a fixed return-stack slot at runtime, so a stashed item
-         would alias the loop index; forbid them while the model is non-empty *)
-      if Length(RetTypes) > 0 then
-      begin err := utok + ' cannot be used while items are on the return stack'; Exit(False); end;
+      (* The loop index lives on a dedicated loop-control stack the runtime keeps
+         separate from the return stack, so a >R inside the body no longer aliases
+         it: I and J are free to use while items are on the return stack. *)
       run^.Outp := PushElem(run^.Outp, MkBase(btInt));
       Inc(i);
     end
