@@ -243,6 +243,12 @@ begin
                 + 'M: SUB .init { v self } v self SUPER .init 7 SWAP .B! self ;  '
                 + '5 SUB NEW .A',
                   '( R -- R Int )');
+  (* an override with a conforming effect (same Int result) is accepted *)
+  Ok('obj-override-ok','OBJECT A FIELD .X ( Int ) END-OBJECT  '
+                + 'M: A .get { self } self .X ;  '
+                + 'OBJECT B EXTENDS A FIELD .Y ( Int ) END-OBJECT  '
+                + 'M: B .get { self } self .X 1 + ;  B NEW .get',
+                  '( R -- R Int )');
 
   (* negatives *)
   Bad('obj-nonobj',  '5 .X');                           (* receiver not an object *)
@@ -262,6 +268,13 @@ begin
   Bad('obj-super-noparent','OBJECT BASE FIELD .A ( Int ) END-OBJECT  '
                 + 'M: BASE .foo { self } self SUPER .bar ;');
   Bad('obj-super-toplevel','SUPER .foo');
+  (* a non-conformant override: the child returns a String where the inherited
+     method returns Int. Dispatch is dynamic, so a call typed against the parent
+     would run it unsoundly; the override is rejected at M: *)
+  Bad('obj-override-clash','OBJECT A FIELD .X ( Int ) END-OBJECT  '
+                + 'M: A .get { self } self .X ;  '
+                + 'OBJECT B EXTENDS A FIELD .Y ( Int ) END-OBJECT  '
+                + 'M: B .get { self } "oops" ;');
 
   (* --- object subtype polymorphism: a child is accepted where a parent input
      is expected (input-only, concrete object types; widening fixes the result

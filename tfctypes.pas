@@ -2131,7 +2131,7 @@ function ParseMethod(const toks: array of ShortString; n: Integer;
 var
   tname, sel, st: ShortString;
   id, R: Integer;
-  body: PEffect;
+  body, newEff, prevEff: PEffect;
 begin
   err := '';
   Inc(i);                 (* past M: *)
@@ -2163,7 +2163,32 @@ begin
   begin err := 'method ' + tname + ' ' + sel + ' leaves items on the return stack'; Exit(False); end;
   Inc(i);                 (* past ';' *)
 
-  AddMethod(id, sel, ApplyEffect(body));
+  (* Override conformance: dispatch is dynamic (the runtime picks the method by
+     the receiver's actual type) while the checker types a selector by the static
+     type, so every implementation registered under a selector must share one
+     external effect. If this type already has the selector (inherited from the
+     parent or defined earlier), the override must match it. Without this, a child
+     could override with a different effect and a call typed against the parent
+     would run it unsoundly (for example a parent getter typed `-- Int` whose
+     child override returns a String).
+
+     The test is invariant unification of fresh instances, not string equality: an
+     inherited entry shares the parent's stored effect, whose row carries its own
+     refinement, so a contract-equivalent override (a SUPER-chained constructor,
+     say) can print differently while still unifying. Unification tolerates that
+     while still rejecting a real type divergence. (It does admit an override that
+     only specializes a polymorphic parent method; tightening to full
+     equal-or-more-general conformance is a later refinement.) *)
+  newEff := ApplyEffect(body);
+  if FindMethod(id, sel, prevEff) then
+    if not UnifyEffectInvariant(Instantiate(newEff), Instantiate(prevEff)) then
+    begin
+      err := 'method ' + tname + ' ' + sel + ' does not match the signature it ' +
+             'overrides: has ' + EffectStr(newEff) + ', expected ' +
+             EffectStr(prevEff);
+      Exit(False);
+    end;
+  AddMethod(id, sel, newEff);
   Result := True;
 end;
 

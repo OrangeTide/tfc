@@ -929,6 +929,24 @@ Progress:
   behavior. Covered by a flipped `tctest` case (`rs-i-stash`, now an accept) and a
   runtime regression in `tests/torture2.fth` that sums loop indices through a
   body `>R`.
+- **Override conformance added.** Selector dispatch is dynamic at run time (the
+  engine picks the method by the receiver's actual type tag) while the checker
+  types a selector by the static receiver type, so every implementation under a
+  selector must share one external effect or a call typed against the parent can
+  run a differently-typed override. `AddMethod` overwrote entries with no check,
+  so the subtype cut made this reachable: a child overriding a parent getter
+  typed `-- Int` with one returning a `String` passed the gate and ran string
+  code where `Int` was expected (found during the subtype research; see the
+  design note). `M:` now requires an override of a selector the type already has
+  (inherited or earlier) to match the existing effect. The test is invariant
+  unification of fresh instances, not string equality: an inherited entry shares
+  the parent's stored effect, whose row carries its own refinement, so a
+  contract-equivalent override (a SUPER-chained constructor) can print
+  differently yet still unify. This accepts the legitimate cases and rejects a
+  real type divergence. It still admits an override that only specializes a
+  polymorphic parent method; tightening to full equal-or-more-general conformance
+  is a later refinement. Covered by `tctest` cases (`obj-override-ok`,
+  `obj-override-clash`).
 
 ### Incremental re-check of the accepted context (done)
 
@@ -995,3 +1013,76 @@ Deferred runtime-change candidates (need engine work, not just the checker):
 - The alias-safe loop index was the one item here; it is now done (see the
   "Alias-safe loop index added" progress entry above). No runtime-change
   candidates remain open.
+
+### Design note: how far to take subtype polymorphism
+
+Research and a decision on whether to extend subtyping, add coercion, or stop.
+
+What tfc already has. The runtime dispatches selectors dynamically: each selector
+is one dictionary word whose code reads the receiver's stored type tag
+(`OpDispatch` on `DStack[DSP].ObjType`) and looks up the implementation for that
+actual type. Only `SUPER` is statically bound. The checker, in contrast, types a
+selector by the static receiver type, picking that type's method signature. The
+input-only subtype cut then lets a child flow into a parent-typed input. Put
+together, tfc already does real virtual dispatch: a word written over a parent,
+called on a child, runs the child's override. That is the core object-oriented
+payoff, and it costs the checker one flag in `ComposeEffect`.
+
+What other concatenative languages do. Factor is dynamically typed: it gets this
+same polymorphism purely at run time through generic words and tuple
+inheritance, with `call-next-method` as the `SUPER` analogue, and does no static
+stack-effect checking of it. The statically typed concatenative languages avoid
+subtyping. Cat and Kitten both use Hindley-Milner inference with row-polymorphic
+stack types; Kitten adds ad-hoc polymorphism through traits and instances
+(typeclass style) and effect tracking through permissions, not a subtype lattice.
+StrongForth has a nominal type hierarchy used to resolve overloaded words, but it
+is cast-overridable and not a soundness guarantee. The type-theory reason is
+consistent across sources: Hindley-Milner inference is first-order unification,
+while subtyping turns inference into inequality-constraint solving (biunification,
+as in MLsub/Simple-sub, or bidirectional local inference). That is a different and
+harder engine than the unifier tfc has.
+
+A soundness hole the cut exposed, found during this research. `AddMethod`
+overwrites a selector's entry with no check that an override conforms to the
+signature it replaces. Before the subtype cut a static parent value was always a
+runtime parent, so the static signature always matched the dispatched body. The
+cut lets a static parent hold a runtime child, and dispatch is dynamic, so a
+non-conformant override is now a type hole:
+
+    OBJECT A FIELD .X ( Int ) END-OBJECT
+    M: A .get { self } self .X ;          \ A.get : ( A -- Int )
+    OBJECT B EXTENDS A FIELD .Y ( Int ) END-OBJECT
+    M: B .get { self } "oops" ;           \ B.get : ( B -- String ), not conformant
+    : USE ( A -- Int ) .get 1 + ;
+    B NEW 7 OVER .X! USE .                \ gate accepts; prints "oops1" at run time
+
+`USE` is typed with `A.get` (`-- Int`), but `B NEW` dispatches to `B.get`, which
+returns a `String`, and `1 +` then runs string concatenation. This is the
+method-override analogue of the annotation-generality hole closed earlier.
+
+Recommendation.
+- Keep the input-only cut. Combined with the runtime's existing dynamic dispatch
+  it already delivers virtual methods through a parent reference, at negligible
+  checker cost. Dropping it would discard working polymorphism.
+- Do not pursue general subtyping (through a type variable or a quotation
+  argument) now. It requires moving the checker off unification onto constraint
+  solving or bidirectional inference, a large change to the just-hardened core,
+  for expressive gains tfc cannot yet use: there are no generic containers, and
+  no higher-order-over-objects idioms in the code to serve. This matches the
+  statically typed concatenative precedent, which omits subtyping and reaches for
+  parametric polymorphism plus traits instead.
+- Decline type coercion for this arc. An object up-cast is subsumption, a no-op
+  on the handle, not a conversion, so it needs no coercion machinery and already
+  works. Implicit value coercion (for example `Int` to `Real`) was already ruled
+  out in the Open questions and should stay ruled out; it fights the
+  explicit-conversion design and buys nothing the object model needs.
+- The actionable work was the override-conformance check, not more subtyping;
+  it is now done (see the "Override conformance added" progress entry). `M:`
+  requires an override of a selector the type already has to match the existing
+  effect, by invariant unification (which tolerates the inherited entry's row
+  refinement). This closes the hole above. Covariant return and contravariant
+  input, and rejecting an override that merely specializes a polymorphic parent
+  method, stay later refinements.
+- Optional, only if a need appears: join `IF` arms to a common ancestor. This is a
+  lattice least-upper-bound, not constraint solving, so it is cheap, but nothing
+  in the current programs needs it.
