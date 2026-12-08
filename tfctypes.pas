@@ -1911,7 +1911,12 @@ begin
       err := 'definition ' + name + ' body does not match its annotation: ' + UnifyErr;
       Exit(False);
     end;
-    (* keep the declared annotation as the public signature (already added) *)
+    (* Store the body-constrained annotation (the principal type), not the
+       declared one. If the body forced an annotation variable to a concrete
+       type, that variable must not stay polymorphic, or the signature would
+       admit values the body cannot handle. A genuinely polymorphic body leaves
+       its variables free, so its annotation is kept as written. *)
+    AddUserSig(name, ApplyEffect(annInst));
   end
   else
     AddUserSig(name, ApplyEffect(body));   (* store the inferred effect *)

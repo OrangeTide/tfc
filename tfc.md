@@ -212,7 +212,14 @@ its body:
 A stack-effect comment is optional for a straight-line word, where the effect is
 inferred. It is required when the body calls itself with `RECURSE`, because the
 checker needs a declared effect to compose the self-call against. When a comment
-is present, the checker also verifies the body matches it.
+is present, the checker verifies the body matches it.
+
+In an annotation, a lowercase name that is not a type (`n`, `flag`, `a`) is a
+type variable, so `( a -- a )` is polymorphic. If the body constrains such a
+variable to a concrete type, the stored signature is narrowed to that type: `:
+SQ ( n -- n ) DUP * ;` is recorded as `( Int -- Int )`, because `*` forces `n`
+to an integer, and `"x" SQ` is then a type error. A variable the body leaves
+free stays polymorphic, so `: FIRST ( a b -- a ) DROP ;` keeps `( a b -- a )`.
 
 ```
 : FACT ( Int -- Int ) DUP 1 > IF DUP 1 - RECURSE * THEN ;

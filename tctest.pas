@@ -95,6 +95,15 @@ begin
   Ok('annot-ok',    ': ADD1 ( Int -- Int ) 1 + ;  7 ADD1', '( R -- R Int )');
   Ok('annot-poly',  ': MYSWAP ( a b -- b a ) SWAP ;  MYSWAP', '( R a b -- R b a )');
   Bad('annot-bad',  ': BAD ( Int -- Bool ) 1 + ;');   (* body yields Int, not Bool *)
+  (* an annotation more general than the body is narrowed to the principal type:
+     the body forces the variable to a concrete type, so the stored signature is
+     that concrete type, not the polymorphic claim *)
+  Ok('annot-narrow',    ': W ( a -- a ) 5 + ;  3 W', '( R -- R Int )');
+  Bad('annot-narrow-bad',   ': W ( a -- a ) 5 + ;  "hi" W');    (* W is ( Int -- Int ) *)
+  Bad('annot-narrow-out',   ': W ( -- a ) 5 ;  W STRLEN');      (* W is ( -- Int ) *)
+  Bad('annot-narrow-merge', ': W ( a b -- a ) + ;  "x" "y" W'); (* W is ( Int Int -- Int ) *)
+  (* a genuinely polymorphic body keeps its annotation *)
+  Ok('annot-genpoly', ': FIRST ( a b -- a ) DROP ;  FIRST', '( R a b -- R a )');
 
   (* recursion: requires an annotation; the annotated form checks (control flow
      is step 3, so this recurses unconditionally, which the checker types fine) *)
@@ -382,8 +391,9 @@ begin
                    '( R -- R Int )');
   (* nested stash is LIFO and type-correct *)
   Ok('rs-nested',  '1 2 >R >R R> R>',           '( R -- R Int Int )');
-  (* the return stack may be non-empty across a control structure *)
-  Ok('rs-across-if',': F ( n f -- n ) >R IF THEN R> ;  5 3 2 < F',
+  (* the return stack may be non-empty across a control structure: the value is
+     stashed, an IF runs on a separate flag, then the value is restored *)
+  Ok('rs-across-if',': F ( Bool n -- n ) >R IF THEN R> ;  3 2 < 5 F',
                    '( R -- R Int )');
   (* and across a loop, as long as the body is neutral *)
   Ok('rs-across-do',': G ( n -- n ) >R 3 0 DO LOOP R> ;  7 G',

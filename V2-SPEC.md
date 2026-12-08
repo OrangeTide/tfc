@@ -642,8 +642,8 @@ Progress:
   against the inferred body; a mismatch is a located error. A word that calls
   itself requires an annotation (and then recurses polymorphically through it);
   an unannotated self-call is rejected. Covered by new `tctest` cases. Known
-  gap, deferred: a declared annotation more general than the body is accepted
-  rather than rejected (no generality check yet).
+  gap at the time, closed later (see the principal-type note below): a declared
+  annotation more general than the body was accepted rather than narrowed.
 - **Step 3 done.** Typed control flow via a recursive composer. `IF`/`ELSE`/`THEN`
   consumes a `Bool` and requires both arms to have the same stack effect; a
   single-armed `IF` requires a neutral then-arm. `BEGIN`/`UNTIL` requires the
@@ -879,8 +879,24 @@ Progress:
   library is gated like any v2 source, not partially admitted). Exercised by
   `tests/bake.sh` via `make check-bake`, which is separate from `make check`
   because it rebuilds `tfc`.
-
-Deferred runtime-change candidates (need engine work, not just the checker):
+- **Annotation generality hole closed (narrow to principal type).** A definition
+  with an annotation stored the declared annotation verbatim, even when the body
+  constrained its type variables. So `: W ( a -- a ) 5 + ;` was stored as fully
+  polymorphic though the body forces `a` to a number, and `"hi" W` then
+  type-checked and ran v1 string-concat at runtime, laundering a type violation
+  the gate rejects directly (`"hi" 5 +` is a type error). The fix stores the
+  body-constrained annotation (the principal type) instead of the declared one:
+  the body is seeded from the annotation input, composed, and its output unified
+  with the declared output as before, and the stored signature is now
+  `ApplyEffect` of that constrained annotation. `W` is stored as `( Int -- Int )`,
+  so `"hi" W` is rejected at the call. A genuinely polymorphic body leaves its
+  variables free, so its annotation is kept as written (`: FIRST ( a b -- a )
+  DROP ;` stays `( a b -- a )`). Decision taken (per review): narrow rather than
+  reject, so descriptive stack-comment names like `( n -- n )` and `( flag -- )`
+  keep working, narrowed to their real types. Covered by new `tctest` cases
+  (narrow accept, narrowed-call reject on input, output, and merged-variable
+  forms, and genuine polymorphism preserved); one torture test's annotation was
+  corrected where it had relied on the hole.
 - **Alias-safe loop index.** tfc's `I`/`J` read a fixed return-stack slot
   (`OpI` returns `RStack[RSP]`), so a user `>R` inside a loop aliases the index
   (`3 0 DO 99 >R I . R> DROP LOOP` prints `99 99 99`). The checker currently
