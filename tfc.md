@@ -99,6 +99,13 @@ address into the byte heap whose cell holds an `a` (see Memory), and an object
 type named by an `OBJECT` declaration (see Objects). A quotation has the type of
 its own stack effect (see Quotations).
 
+A stack-effect annotation may name a compound type, not just a base type or a
+one-letter type variable. An address is written with spaced parens as a group,
+`( Addr T )`, where `T` is any type, including a variable or another address:
+`: FETCH ( ( Addr Int ) -- Int ) @ ;` or, polymorphically,
+`: GET ( ( Addr a ) -- a ) @ ;`. The engine skips the whole annotation as a
+comment, nested parens included.
+
 ## Stacks and stack effects
 
 tfc has a data stack, where values live, and a return stack, used for return

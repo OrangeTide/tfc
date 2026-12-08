@@ -66,6 +66,10 @@ VARIABLE V
 42 V ! V @ 42 = T?
 5 V +! V @ 47 = T?
 3 CELLS 12 = T?
+\ compound-type annotation: a word can name ( Addr T ) in its signature, and the
+\ engine skips the nested-paren comment whole
+: FETCH ( ( Addr Int ) -- Int ) @ ;
+99 V ! V FETCH 99 = T?
 100 CONSTANT HUNDRED
 HUNDRED 100 = T?
 "tag" CONSTANT LABEL

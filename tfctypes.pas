@@ -1896,6 +1896,39 @@ var
     Result := vars[High(vars)];
   end;
 
+  (* Parse one type, advancing i past it. A bare token is a base type or an
+     element variable; a parenthesized group is a compound type. The only
+     constructor for now is `( Addr <type> )`, a typed address, parsed
+     recursively so `( Addr ( Addr a ) )` and the like work. The same grammar is
+     where applied container constructors like `( Vector a )` and quotation types
+     will attach later. *)
+  function ParseAnnType(out ty: PTerm): Boolean;
+  var inner: PTerm; head: ShortString;
+  begin
+    if (i < n) and (toks[i] = '(') then
+    begin
+      Inc(i);               (* past '(' *)
+      if i >= n then begin err := 'annotation type: unexpected end'; Exit(False); end;
+      head := UpperCase(toks[i]);
+      if head = 'ADDR' then
+      begin
+        Inc(i);             (* past Addr *)
+        if not ParseAnnType(inner) then Exit(False);
+        if (i >= n) or (toks[i] <> ')') then
+        begin err := 'annotation type: ( Addr ... missing )'; Exit(False); end;
+        Inc(i);             (* past ')' *)
+        ty := MkAddr(inner);
+        Exit(True);
+      end;
+      err := 'annotation type: unknown type constructor ' + toks[i];
+      Exit(False);
+    end;
+    if i >= n then begin err := 'annotation type: unexpected end'; Exit(False); end;
+    if not TypeByName(toks[i], ty) then ty := VarFor(toks[i]);
+    Inc(i);
+    Result := True;
+  end;
+
 begin
   err := '';
   R := FreshRow;
@@ -1908,10 +1941,11 @@ begin
     begin
       if side = 1 then begin err := 'annotation has two --'; Exit(False); end;
       side := 1;
+      Inc(i);
     end
     else
     begin
-      if not TypeByName(toks[i], t) then t := VarFor(toks[i]);
+      if not ParseAnnType(t) then Exit(False);
       if side = 0 then
       begin
         SetLength(inElems, Length(inElems) + 1);
@@ -1923,7 +1957,6 @@ begin
         outElems[High(outElems)] := t;
       end;
     end;
-    Inc(i);
   end;
   if (i >= n) or (toks[i] <> ')') then begin err := 'annotation missing )'; Exit(False); end;
   if side = 0 then begin err := 'annotation missing --'; Exit(False); end;

@@ -354,10 +354,24 @@ begin
   Ok('mem-value',  '0 VALUE CT  5 TO CT  CT', '( R -- R Int )');
   Ok('mem-value-use','0 VALUE CT  CT 1 + TO CT', '( R -- R )');
 
+  (* compound-type annotations (Stage 0): a signature can name ( Addr T ), so an
+     address-passing word can be annotated, concretely or polymorphically *)
+  Ok('ann-addr-conc',': FETCH ( ( Addr Int ) -- Int ) @ ;  VARIABLE V  7 V !  V FETCH',
+                     '( R -- R Int )');
+  Ok('ann-addr-poly',': GET ( ( Addr a ) -- a ) @ ;  VARIABLE V  9 V !  V GET',
+                     '( R -- R Int )');
+  Ok('ann-addr-store',': PUT ( Int ( Addr Int ) -- ) ! ;  VARIABLE V  3 V PUT  V @',
+                     '( R -- R Int )');
+  Ok('ann-addr-nest',': GG ( ( Addr ( Addr a ) ) -- ( Addr a ) ) @ ;',
+                     '( R -- R )');
+
   (* negatives *)
   Bad('mem-store-clash','VARIABLE V  "x" V !');  (* store String into Addr Int *)
   Bad('mem-fetch-int',  '5 @');                  (* @ needs an address *)
   Bad('mem-to-clash',   '0 VALUE CT  "x" TO CT');(* TO type mismatch *)
+  Bad('ann-addr-out',   ': BAD ( ( Addr Int ) -- Real ) @ ;'); (* body Int, ann Real *)
+  Bad('ann-addr-bad',   ': BAD ( ( Addr ) -- Int ) @ ;');      (* Addr needs an element *)
+  Bad('ann-ctor-unknown',': BAD ( ( Vector a ) -- a ) DROP 0 ;'); (* no such constructor *)
   Bad('mem-to-notvalue','VARIABLE V  5 TO V');   (* V is not a VALUE *)
   Bad('mem-const-noname','42 CONSTANT');         (* missing name *)
 

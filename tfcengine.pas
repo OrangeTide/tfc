@@ -2868,13 +2868,23 @@ begin
   ParseIndex := ParseCount;
 end;
 
-procedure OpParenComment; (* ( ... ) *)
+procedure OpParenComment; (* ( ... ) with balanced nesting *)
 var
   Token: ShortString;
+  depth, k: Integer;
 begin
+  (* The opening ( was already consumed, so start one level deep and track nesting
+     so a compound type comment like ( ( Addr a ) Int -- a ) is skipped whole,
+     not cut off at the first inner ). Paren characters are counted wherever they
+     fall in a token, so both spaced and glued forms balance. *)
+  depth := 1;
   repeat
     Token := NextRawToken;
-  until (Token = '') or (Pos(')', Token) > 0);
+    if Token = '' then Break;
+    for k := 1 to Length(Token) do
+      if Token[k] = '(' then Inc(depth)
+      else if Token[k] = ')' then Dec(depth);
+  until depth <= 0;
 end;
 
 (* --- Text Editor --- *)

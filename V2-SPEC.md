@@ -1143,11 +1143,18 @@ constructors is within the existing unification engine, not a move to constraint
 solving.
 
 Recommended framework, staged so each stage stands alone:
-- Stage 0, compound-type annotation syntax. Let a signature name a compound type:
-  at least `(Addr a)`, and the same grammar extends to quotation types and later
-  to applied constructors like `(Vector a)`. This is a prerequisite for every
-  later stage and already pays off by letting existing raw-heap accessors be
-  annotated. Small, checker-only.
+- Stage 0, compound-type annotation syntax (done). A signature can now name a
+  compound type with spaced parens: `( Addr T )`, where `T` is any type,
+  including a variable or a nested `( Addr ... )`. `ParseAnnotation` reads each
+  element through a recursive `ParseAnnType`, and the engine's paren-comment
+  skipper (`OpParenComment`) was changed to balance nesting so the whole
+  annotation is skipped, not cut at the first inner `)`. The grammar is written
+  so applied container constructors like `( Vector a )` and quotation types
+  attach at the same point later; for now only `Addr` is a known constructor and
+  any other is a located error. This already lets address-passing words be
+  annotated, concretely (`( ( Addr Int ) -- Int )`) or polymorphically
+  (`( ( Addr a ) -- a )`). Covered by `tctest` `ann-*` cases and a runtime line
+  in `tests/torture2.fth`.
 - Stage 1, one built-in generic container: a value-cell vector `(Vector a)`,
   backed by a growable `TForthValue` store (the `ObjStore` machinery generalized
   from fixed records to a resizable buffer). Primitives, typed parametrically:
