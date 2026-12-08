@@ -321,10 +321,29 @@ begin
   Bad('sub-nowiden','OBJECT SHAPE FIELD .N ( Int ) END-OBJECT  '
                 + 'OBJECT BOX EXTENDS SHAPE FIELD .W ( Int ) END-OBJECT  '
                 + ': ID ( SHAPE -- SHAPE ) ;  BOX NEW ID .W');
-  (* IF arms stay exact: no least-upper-bound join in this cut *)
-  Bad('sub-branch', 'OBJECT SHAPE FIELD .N ( Int ) END-OBJECT  '
+  (* IF arms join to their common ancestor: a BOX arm and a SHAPE arm leave a
+     SHAPE, so a SHAPE field reads from the result *)
+  Ok('sub-branch', 'OBJECT SHAPE FIELD .N ( Int ) END-OBJECT  '
                 + 'OBJECT BOX EXTENDS SHAPE FIELD .W ( Int ) END-OBJECT  '
-                + ': PICK1 ( Bool -- SHAPE ) IF BOX NEW ELSE SHAPE NEW THEN ;');
+                + ': PICK1 ( Bool -- SHAPE ) IF BOX NEW ELSE SHAPE NEW THEN ;  '
+                + '1 2 < PICK1 .N',
+                  '( R -- R Int )');
+  (* two siblings join to their shared parent *)
+  Ok('sub-branch-sib','OBJECT SHAPE FIELD .N ( Int ) END-OBJECT  '
+                + 'OBJECT BOX EXTENDS SHAPE FIELD .W ( Int ) END-OBJECT  '
+                + 'OBJECT ORB EXTENDS SHAPE FIELD .R ( Int ) END-OBJECT  '
+                + ': PICK2 ( Bool -- SHAPE ) IF BOX NEW ELSE ORB NEW THEN ;  '
+                + '1 2 < PICK2 .N',
+                  '( R -- R Int )');
+  (* the join widens to the ancestor, so a child-only field on the result is
+     rejected (no narrowing through) *)
+  Bad('sub-branch-child','OBJECT SHAPE FIELD .N ( Int ) END-OBJECT  '
+                + 'OBJECT BOX EXTENDS SHAPE FIELD .W ( Int ) END-OBJECT  '
+                + ': P2 ( Bool -- Int ) IF BOX NEW ELSE SHAPE NEW THEN .W ;');
+  (* unrelated object types have no common ancestor, so the arms do not join *)
+  Bad('sub-branch-unrel','OBJECT SHAPE FIELD .N ( Int ) END-OBJECT  '
+                + 'OBJECT OTHER FIELD .Z ( Int ) END-OBJECT  '
+                + ': P3 ( Bool -- SHAPE ) IF SHAPE NEW ELSE OTHER NEW THEN ;');
 
   (* --- step 7: typed error handling (RECOVER) --- *)
 

@@ -212,6 +212,11 @@ OBJECT SHAPE FIELD .NM ( Int ) END-OBJECT
 OBJECT BOXX EXTENDS SHAPE FIELD .WD ( Int ) END-OBJECT
 : NAME-OF ( SHAPE -- Int ) .NM ;
 BOXX NEW 8 OVER .NM! NAME-OF 8 = T?
+\ IF arms join to their common ancestor: a BOXX arm and a SHAPE arm leave a
+\ SHAPE, so the inherited .NM reads correctly whichever branch ran
+: PICK-SHAPE ( Bool -- SHAPE ) IF BOXX NEW ELSE SHAPE NEW THEN ;
+1 2 < PICK-SHAPE 5 OVER .NM! .NM 5 = T?
+2 1 < PICK-SHAPE 6 OVER .NM! .NM 6 = T?
 
 CR
 "V2-SMOKE-DONE" . CR

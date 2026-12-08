@@ -867,10 +867,11 @@ Progress:
   `Addr` element, which stay invariant. Soundness rests on input-only widening:
   composition takes the word's own output, so a widened value is never narrowed
   through, and a child-only selector on such a result is rejected. Decisions, per
-  review: widening fixes the value at the declared parent type; `IF` arms stay
-  exact (no common-ancestor join); subtyping through a type variable or a
-  quotation argument stays deferred (it reintroduces the symmetric-unification
-  clash and needs a constraint solver). Covered by new `tctest` cases, positive
+  review: widening fixes the value at the declared parent type; `IF` arms joined
+  exactly in this cut (the common-ancestor join followed later, see below);
+  subtyping through a type variable or a quotation argument stays deferred (it
+  reintroduces the symmetric-unification clash and needs a constraint solver).
+  Covered by new `tctest` cases, positive
   and negative (narrowing, sibling, no-widen-through, exact branches), and
   exercised through the gate in `tests/torture2.fth`.
 - **Baked libraries load through the gate.** `make tfc LIB=yourlib.fth` bakes a
@@ -1035,6 +1036,21 @@ Progress:
   deferred piece here is now closed. Covered by `tctest` (`recwhy-ok`, and the
   `recwhy-nomsg`/`recwhy-outclash` rejects) and a `DIV-DIAG` line in
   `tests/torture2.fth` that stashes the passed message in a `VALUE`.
+- **`IF`-arm common-ancestor join added.** The two arms of an `IF` no longer
+  have to leave the same type. Their outputs are joined: equal types stay, a
+  variable binds, and two distinct object types widen to their nearest common
+  ancestor (`CommonAncestor` over the single-parent chain). So a `BOX` arm and a
+  `SHAPE` arm leave a `SHAPE`, and two siblings leave their shared parent. The
+  join (`JoinStack`/`JoinTerm`) mirrors `UnifyStack` top down, so a divergent arm
+  whose output row is independent (an `ABORT`) still absorbs anything, while a
+  single-armed non-neutral `IF` is still an occurs-check error. The one behavior
+  that changed is the object-mismatch case: formerly rejected, now joined. The
+  result is typed at the ancestor, so composition takes that type and a
+  child-only selector on it is rejected, the same soundness as input widening;
+  arms with no common ancestor are still an error. Covered by `tctest`
+  (`sub-branch`, `sub-branch-sib` accepted; `sub-branch-child`,
+  `sub-branch-unrel` rejected) and a `PICK-SHAPE` runtime line in
+  `tests/torture2.fth`.
 
 ### Incremental re-check of the accepted context (done)
 

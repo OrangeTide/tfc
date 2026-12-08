@@ -373,6 +373,19 @@ begin
   Result := False;
 end;
 
+(* Nearest common ancestor of two object types, or -1 if they share none. Walk
+   x upward and return the first type that is an ancestor of, or equal to, y.
+   Used to join the arms of an IF to their least common supertype. *)
+function CommonAncestor(x, y: Integer): Integer;
+begin
+  while x >= 0 do
+  begin
+    if IsSubtype(y, x) then Exit(x);
+    x := TypeTable[x].Parent;
+  end;
+  Result := -1;
+end;
+
 function TermStr(t: PTerm): AnsiString; forward;
 
 function UnifyTerm(a, b: PTerm): Boolean; forward;
@@ -519,6 +532,72 @@ begin
     Result := BindRow(sa.Row, sb.Elems, sb.Row)   (* sa is a bare row; absorb sb *)
   else
     Result := BindRow(sb.Row, sa.Elems, sa.Row);
+end;
+
+(* Join two terms to their least common type, used for the two arms of an IF.
+   It differs from unification in one case: two distinct object types join to
+   their nearest common ancestor (the result value is usable at that supertype,
+   and a child-only selector on it is rejected, as with input widening).
+   Everything else is ordinary unification, so a matching position keeps its
+   type and a variable binds, exactly as before. *)
+function JoinTerm(a, b: PTerm; out r: PTerm): Boolean;
+var c: Integer;
+begin
+  a := Resolve(a);
+  b := Resolve(b);
+  if (a^.Kind = tkObj) and (b^.Kind = tkObj) and (a^.ObjId <> b^.ObjId) then
+  begin
+    c := CommonAncestor(a^.ObjId, b^.ObjId);
+    if c < 0 then
+    begin UnifyErr := 'cannot unify ' + TermStr(a) + ' with ' + TermStr(b); Exit(False); end;
+    r := MkObj(c);
+    Exit(True);
+  end;
+  if not UnifyTerm(a, b) then Exit(False);
+  r := Resolve(a);
+  Result := True;
+end;
+
+(* Join two stacks top down, mirroring UnifyStack: a bare row absorbs the other
+   side (so a divergent arm like ABORT, whose output row is independent, fits
+   anything, while a same-row absorb is still an occurs-check error). The one
+   difference is that paired elements are joined, not unified, so two object
+   types widen to a common ancestor. The result is the stack the IF leaves. *)
+function JoinStack(const a, b: TStackType; out r: TStackType): Boolean;
+var sa, sb: TStackType; ma, mb, k: Integer; jt: PTerm; subr: TStackType;
+begin
+  sa := NormStack(a);
+  sb := NormStack(b);
+  ma := Length(sa.Elems);
+  mb := Length(sb.Elems);
+  if (ma > 0) and (mb > 0) then
+  begin
+    if not JoinTerm(sa.Elems[ma - 1], sb.Elems[mb - 1], jt) then Exit(False);
+    if not JoinStack(DropTop(sa), DropTop(sb), subr) then Exit(False);
+    r.Row := subr.Row;
+    SetLength(r.Elems, Length(subr.Elems) + 1);
+    for k := 0 to High(subr.Elems) do r.Elems[k] := subr.Elems[k];
+    r.Elems[High(r.Elems)] := jt;
+    Exit(True);
+  end;
+  if (ma = 0) and (mb = 0) then
+  begin
+    if sa.Row = sb.Row then begin r := sa; Exit(True); end;
+    if not BindRow(sa.Row, [], sb.Row) then Exit(False);
+    r := Stk(sb.Row, []);
+    Exit(True);
+  end;
+  if ma = 0 then
+  begin
+    if not BindRow(sa.Row, sb.Elems, sb.Row) then Exit(False);
+    r := sb;
+  end
+  else
+  begin
+    if not BindRow(sb.Row, sa.Elems, sa.Row) then Exit(False);
+    r := sa;
+  end;
+  Result := True;
 end;
 
 (* --- fresh instantiation of a signature template --- *)
@@ -1698,6 +1777,7 @@ var
   top2: PTerm; rest2: TStackType; peff: PEffect; vt: PTerm;
   cons, crea: PEffect; rt: PTerm;
   rsSnap, rsThen, rsElse: TTermArr; tid: Integer; initEff: PEffect;
+  joinedOut: TStackType;
 begin
   stopTok := ''; err := '';
   while i < n do
@@ -1737,12 +1817,16 @@ begin
         elseE := IdentityEffect; (* single-armed: the else is empty, hence neutral *)
       end;
       rsElse := RetSave;
-      if not (UnifyStack(thenE^.Inp, elseE^.Inp) and UnifyStack(thenE^.Outp, elseE^.Outp)) then
+      (* The arms must agree on what they consume, and their results join to a
+         common type: equal types stay, two objects widen to a common ancestor. *)
+      if not UnifyStack(thenE^.Inp, elseE^.Inp) then
+      begin err := 'IF branches have different stack effects: ' + UnifyErr; Exit(False); end;
+      if not JoinStack(thenE^.Outp, elseE^.Outp, joinedOut) then
       begin err := 'IF branches have different stack effects: ' + UnifyErr; Exit(False); end;
       if not RetAgree(rsThen, rsElse) then
       begin err := 'IF branches leave the return stack differently: ' + UnifyErr; Exit(False); end;
       RetLoad(rsThen);
-      if not ComposeEffect(run, thenE, err) then Exit(False);
+      if not ComposeEffect(run, NewEffect(thenE^.Inp, joinedOut), err) then Exit(False);
     end
     else if utok = 'BEGIN' then
     begin

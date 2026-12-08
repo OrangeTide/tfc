@@ -632,9 +632,12 @@ Subtyping applies only when a value is consumed as a word input, and only one
 direction: a parent is never accepted where a child is required, and a sibling
 type is never accepted. Widening fixes the value at the declared parent type, so
 the result of such a word is typed as the parent, and a child-only selector on
-that result is rejected. The two arms of an `IF` must still have the same type;
-there is no common-ancestor join yet. Subtyping through a type variable or a
-quotation argument is not supported in this cut.
+that result is rejected. The two arms of an `IF` join to their nearest common
+object ancestor: a `BOX` arm and a `SHAPE` arm leave a `SHAPE`, and two siblings
+leave their shared parent. The result is typed at that ancestor, so a child-only
+selector on it is rejected, and arms with no common ancestor are still a type
+error. Subtyping through a type variable or a quotation argument is not supported
+in this cut.
 
 ## Vectors
 
@@ -847,9 +850,8 @@ questions still open in [V2-SPEC.md](V2-SPEC.md):
   byte-heap `HERE`/`FILL`/`MOVE`.
 - Raw-memory records (`STRUCT`), vocabularies, the block editor, file loading
   (`INCLUDE`), and the cross-compiling metacompiler.
-- Object subtyping through a type variable or a quotation argument, and a
-  common-ancestor join for `IF` arms; the direct input case is supported (see
-  Subtyping).
+- Object subtyping through a type variable or a quotation argument; the direct
+  input case and the `IF`-arm common-ancestor join are supported (see Subtyping).
 
 ## Testing
 
