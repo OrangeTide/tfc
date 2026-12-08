@@ -788,8 +788,8 @@ questions still open in [V2-SPEC.md](V2-SPEC.md):
 
 - Number base control (`HEX`, `DECIMAL`, `BASE`) and pictured numeric output.
 - Deferred words (`DEFER`/`IS`) and execution-token literals (`'`, `[']`).
-- `CATCH`/`THROW`; the program cannot raise its own error. `RECOVER` catches the
-  engine's built-in errors (see Error handling).
+- The v1 `CATCH`/`THROW` pair. v2 raises with `ABORT`/`?ABORT` and catches with
+  `RECOVER` instead (see Error handling).
 - Implicit numeric promotion; v2 requires explicit `>REAL`/`>INT`.
 - The free-list allocator (`ALLOC`/`FREE`), object `COPY`/`DEEP-COPY`/`FREE`, and
   byte-heap `HERE`/`FILL`/`MOVE`.

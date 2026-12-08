@@ -774,7 +774,7 @@ Progress:
   non-empty, turning that silent runtime bug into a type error. Covered by new
   `tctest` cases (the design's full accept/reject pressure-test set) and
   exercised through the gate in `tests/torture2.fth`.
-- **Named locals `{ … }` added.** A `{ a b … }` list at the head of a colon
+- **Named locals `{ ... }` added.** A `{ a b ... }` list at the head of a colon
   definition binds the top data items to names, right to left (the last name
   takes the top), popping them from the body input. A local reads its bound type
   by name and shadows dictionary words; the binding term is shared, so inference
@@ -795,7 +795,7 @@ Progress:
   engine change was needed). Each field generates a getter `.sel ( R Self -- R T
   )` and a setter `.sel! ( R T Self -- R )`. Methods attach with `M: TYPE .sel
   body ;` after `END-OBJECT`; the receiver arrives on top of the stack and is
-  bound with an ordinary `{ … self }` local, so there is no `SELF` word. `TYPE
+  bound with an ordinary `{ ... self }` local, so there is no `SELF` word. `TYPE
   NEW` constructs an instance and, when the type defines `.init ( args Self --
   Self )`, runs it so the constructor can consume arguments from below the new
   object. Selectors consume their receiver and dispatch at compile time on the
@@ -1019,8 +1019,8 @@ The fix is to check only the new unit, carrying the checker's context forward
 between units instead of rebuilding it. The obstacle is memory lifetime. The
 context the next unit needs (`UserSigs`, `TypeTable` methods, `ValueNames`,
 `DefWords`, and the accumulated top-level stack) is all built in the per-run
-arena (`TermArena`, `EffArena`) that `ResetTypes` frees. Simply not resetting is
-not enough, because the running arena also holds every transient inference term
+arena (`TermArena`, `EffArena`) that `ResetTypes` frees. Not resetting is not
+enough on its own, because the running arena also holds every transient inference term
 from every past unit, so it would grow without bound and keep live bindings
 alive across unit boundaries.
 
