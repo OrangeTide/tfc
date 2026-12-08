@@ -151,6 +151,18 @@ V3 [: VADD ;] WALK VACC 60 = T?
 10 2 RSAFE 5 = T?
 10 0 RSAFE -1 = T?
 
+\ ABORT raises a catchable error. A guarded abort inside the protected arm of
+\ RECOVER runs the handler, so a domain check (not just an engine fault) can
+\ fall through to a default. SAFE-DIV aborts on a zero divisor.
+: SAFE-DIV ( Int Int -- Int ) [: DUP 0 = IF ABORT THEN / ;] [: 2DROP -1 ;] RECOVER ;
+10 2 SAFE-DIV 5 = T?
+10 0 SAFE-DIV -1 = T?
+\ ?ABORT carries a string message (here a literal); TYPE prints a string exactly.
+\ The guarded divide aborts with its message, caught by the handler.
+: SAFE-DIV2 ( Int Int -- Int ) [: OVER 0 = "div by zero" ?ABORT / ;] [: 2DROP -1 ;] RECOVER ;
+10 0 SAFE-DIV2 -1 = T?
+10 2 SAFE-DIV2 5 = T?
+
 \ objects: OBJECT/FIELD ( Type )/END-OBJECT, M: receiver-on-stack + { self },
 \ NEW, .init, EXTENDS inheritance
 OBJECT POINT FIELD .X ( Int ) FIELD .Y ( Int ) END-OBJECT

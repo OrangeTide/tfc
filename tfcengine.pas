@@ -2124,6 +2124,58 @@ begin
   end;
 end;
 
+(* ABORT ( -- ) : raise a catchable error unconditionally. Diverges, so it never
+   returns to its caller; the checker types it with an arbitrary output stack.
+   A RECOVER guarding the call runs its handler; with no guard it is reported at
+   the top level like any built-in error. Use `flag IF ABORT THEN` to abort on a
+   condition. *)
+procedure OpAbort;
+begin
+  raise Exception.Create('aborted');
+end;
+
+(* ?ABORT ( flag String -- ) : abort with the given message when the flag is
+   true, otherwise drop both and continue. The message is a first-class string,
+   so it can be built at run time, unlike Forth's literal-only ABORT". A
+   surrounding RECOVER catches it; with no guard it is reported at the top level.
+   The v2 flag is an Int-coded Bool (nonzero is true). *)
+procedure OpQAbort;
+var
+  vMsg, vFlag: TForthValue;
+  msg: ShortString;
+  fire: Boolean;
+begin
+  vMsg := PopD;                 (* message on top *)
+  vFlag := PopD;                (* flag below *)
+  if vMsg.VType <> ftString then
+  begin
+    FreeValue(vMsg);
+    FreeValue(vFlag);
+    raise Exception.Create('?ABORT requires a string message');
+  end;
+  fire := vFlag.IntVal <> 0;
+  if vMsg.StrPtr <> nil then msg := vMsg.StrPtr^ else msg := '';
+  FreeValue(vMsg);
+  FreeValue(vFlag);
+  if fire then raise Exception.Create(msg);
+end;
+
+(* TYPE ( String -- ) : print the string exactly, with no trailing space. `.`
+   prints any value followed by a space, number style; TYPE is the string-exact
+   counterpart, the tfc equivalent of Forth's `."`. *)
+procedure OpType;
+var v: TForthValue;
+begin
+  v := PopD;
+  if v.VType <> ftString then
+  begin
+    FreeValue(v);
+    raise Exception.Create('TYPE requires a string');
+  end;
+  if v.StrPtr <> nil then Write(EngineOut, v.StrPtr^);
+  FreeValue(v);
+end;
+
 (* --- Vocabularies & Search Order Primitives --- *)
 
 procedure OpWordList; (* ( -- wid ) *)
@@ -6367,6 +6419,9 @@ begin
   AddWord('CATCH', @OpCatch);
   AddWord('THROW', @OpThrow);
   AddWord('RECOVER', @OpRecover);
+  AddWord('ABORT', @OpAbort);
+  AddWord('?ABORT', @OpQAbort);
+  AddWord('TYPE', @OpType);
   AddWord('''', @OpTick);
   AddWord('['']', @OpBracketTick, True);
   AddWord('EXECUTE', @OpExecute);

@@ -966,6 +966,37 @@ Progress:
   `tctest` cases (`ann-quot-apply`, `ann-quot-str`, `ann-quot-neutral`,
   `ann-quot-veceach`, and the `ann-quot-mismatch`/`ann-quot-badout` rejects) and
   runtime lines in `tests/torture2.fth`.
+- **`ABORT` added (user-raised errors).** `RECOVER` previously caught only the
+  engine's own faults, so a word that detected a domain error had no way to abort
+  to the handler. `ABORT ( -- )` raises a catchable error unconditionally. The
+  engine primitive is a one-line `raise`, which `OpRecover` already catches; with
+  no guard it surfaces at the top level like any built-in error. The checker types
+  it as a divergent `( R -- S )`, input and output on independent rows (the same
+  two-row shape `VEC-EACH`'s callback uses), so it is callable on any stack and
+  leaves a fresh one: code after `ABORT` is dead and types against the
+  declaration, and `flag IF ABORT THEN` unifies the abort arm's fresh output with
+  the fall-through arm, giving a conditional abort with no extra word. This is the
+  v2-appropriate way to raise: v1 `THROW`/`CATCH` changed the stack shape by
+  success versus failure, which is why they were dropped; `ABORT` diverges and
+  `RECOVER`'s matched arms do the catching. Deferred still: an error value to the
+  handler, which needs `RECOVER` to type its two arms asymmetrically (handler
+  input is rest plus the reason), and a message-carrying `ABORT"`. Covered by
+  `tctest` cases (`abort-guard`, `abort-else`, `abort-recover`) and a `SAFE-DIV`
+  line in `tests/torture2.fth`.
+- **`?ABORT` and `TYPE` added (string output, no parsing words).** Instead of
+  porting Forth's quote-parsing family (`."`, `S"`, `C"`, `ABORT"`), which exists
+  only because Forth has no first-class string type, tfc expresses the same needs
+  with first-class string values and ordinary words. A string literal `"ccc"` is
+  already the `S"` equivalent. `?ABORT ( flag String -- )` is the conditional
+  message abort, `( R Bool String -- R )` in the checker: it consumes the flag and
+  message and is otherwise neutral (the abort path diverges). Because the message
+  is a normal string, it can be computed (`"bad " n >STR CONCAT ?ABORT`), which
+  `ABORT"`'s literal-only text cannot. `TYPE ( String -- )` prints a string
+  exactly with no trailing space, the `."` equivalent, since `.` appends a space
+  in number style. No tokenizer change, no glued-quote parsing word, and no
+  precedent for a `WORD"` family. Covered by `tctest` (`qabort-recover`,
+  `qabort-guard`, `type-print`, and the `qabort-flagtype`/`qabort-flagonly`
+  rejects) and a `SAFE-DIV2` line in `tests/torture2.fth`.
 
 ### Incremental re-check of the accepted context (done)
 

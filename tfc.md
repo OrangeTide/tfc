@@ -201,9 +201,12 @@ TUCK ( a b -- b a b )
 STRLEN ( String -- Int )
 CONCAT ( String String -- String )   join two strings
 SUBSTR ( String Int Int -- String )  substring; start then length, start is 1-based
+TYPE   ( String -- )                 print a string exactly, no trailing space
 ```
 
-String joining uses `CONCAT`; `+` does not join strings in v2.
+String joining uses `CONCAT`; `+` does not join strings in v2. A string literal
+is written `"ccc"` and is an ordinary value, so tfc has no `S"` word: the literal
+already puts a string on the stack.
 
 ```
 "ab" "cd" CONCAT .        \ abcd
@@ -214,12 +217,15 @@ String joining uses `CONCAT`; `+` does not join strings in v2.
 ## Printing
 
 ```
-.  ( a -- )    print one value, followed by a space
-CR ( -- )      print a newline
+.    ( a -- )      print one value, followed by a space
+TYPE ( String -- ) print a string exactly, no trailing space
+CR   ( -- )        print a newline
 ```
 
 `.` prints any single value and consumes it. A `Bool` prints as `-1` or `0`, a
-`Real` with a fixed number of decimals.
+`Real` with a fixed number of decimals. `TYPE` is the string-exact counterpart:
+it prints the string with no trailing space, so it is the tfc equivalent of
+Forth's `."`. There is no `."` parsing word; write `"ccc" TYPE`.
 
 ## Defining words
 
@@ -399,8 +405,33 @@ retried or defaulted:
 
 `RECOVER` catches the engine's own errors, such as division by zero or a
 use-after-free, which are otherwise fatal to the phrase. The handler does not
-receive an error value yet. There is no `THROW` in v2, so a program cannot raise
-its own error to recover from.
+receive an error value yet.
+
+`ABORT ( -- )` raises such an error on purpose, so your own code can signal a
+failure that a surrounding `RECOVER` catches. It never returns, so the checker
+lets it stand in for any stack: write `flag IF ABORT THEN` to abort on a
+condition, or use it as the failing arm of a choice. With no `RECOVER` around
+the call, an `ABORT` is reported at the top level like any other engine error.
+
+`?ABORT ( flag String -- )` aborts with a message when the flag is true, and
+otherwise drops both and continues. The message is a first-class string, so it
+can be built at run time rather than fixed as literal text:
+
+```
+: SAFE-DIV ( Int Int -- Int ) [: OVER 0 = "div by zero" ?ABORT / ;] [: 2DROP -1 ;] RECOVER ;
+10 0 SAFE-DIV .   \ -1   (the zero check aborts with its message; the handler runs)
+: CHECK ( Int -- Int ) DUP 0 < "negative: " ROT >STR CONCAT ?ABORT ;
+```
+
+With no `RECOVER` around the call, the message surfaces at the top level, for
+example `ERROR: div by zero`. A plain `ABORT ( -- )` is the no-message form: it
+never returns, so the checker lets it stand in for any stack. Write `flag IF
+ABORT THEN` to abort on a condition, or use it as the failing arm of a choice.
+
+v2 has no v1 `THROW`/`CATCH` pair. Those changed the stack shape by success or
+failure; `ABORT` diverges instead, and `RECOVER`'s matched arms do the catching.
+Because strings are first-class, tfc also has no `ABORT"` parsing word: the
+message is an ordinary string on the stack.
 
 ## Memory
 

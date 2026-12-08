@@ -318,6 +318,28 @@ begin
   (* the protected position must be a quotation, not a value *)
   Bad('rec-nonquot','5 6 [: 2 + ;] RECOVER');
 
+  (* ABORT diverges: callable on any stack, its fresh output unifies with the
+     fall-through arm of an IF, and code after it types against the declaration. *)
+  Ok('abort-guard', ': G ( Int -- Int ) DUP 0 < IF ABORT THEN 1 + ;  5 G',
+                    '( R -- R Int )');
+  Ok('abort-else',  ': PICK1 ( flag -- Int ) IF 5 ELSE ABORT THEN ;  0 1 > PICK1',
+                    '( R -- R Int )');
+  Ok('abort-recover',
+     '5 [: DUP 0 = IF ABORT THEN 1 + ;] [: DROP -1 ;] RECOVER',
+     '( R -- R Int )');
+  (* ?ABORT is a conditional abort carrying a string message; TYPE prints a
+     string exactly. The message can be computed, not just a literal. *)
+  Ok('qabort-recover',
+     '5 [: DUP 0 = "zero" ?ABORT 1 + ;] [: DROP -1 ;] RECOVER',
+     '( R -- R Int )');
+  Ok('qabort-guard',
+     ': CHK ( Int -- Int ) DUP 0 < "neg" ?ABORT ;  7 CHK',
+     '( R -- R Int )');
+  Ok('type-print', '"hi" TYPE', '( R -- R )');
+  Bad('qabort-flagtype', '5 "x" ?ABORT');    (* flag must be Bool, not Int *)
+  Bad('qabort-flagonly', '1 1 = ?ABORT');     (* needs a string message too *)
+  Bad('type-nonstr', '5 TYPE');            (* TYPE needs a string *)
+
   (* --- typed-core words (for the engine gate) --- *)
 
   Ok('tc-strlit',  '"hello"',        '( R -- R String )');

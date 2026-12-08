@@ -797,10 +797,23 @@ begin
                         Stk(R, [TBase(btString)])));
   AddSig('SUBSTR', TEff(Stk(R, [TBase(btString), TBase(btInt), TBase(btInt)]),
                         Stk(R, [TBase(btString)])));
+  (* TYPE prints a string exactly (no trailing space), the string-exact
+     counterpart of `.`. ?ABORT is a conditional ABORT carrying a string message;
+     it consumes a Bool and a String and is otherwise neutral (the abort path
+     diverges, so it adds no constraint). *)
+  AddSig('TYPE',   TEff(Stk(R, [TBase(btString)]), Stk(R, [])));
+  AddSig('?ABORT', TEff(Stk(R, [TBase(btBool), TBase(btString)]), Stk(R, [])));
 
   (* Printing: `.` prints and consumes any one value; CR prints a newline. *)
   AddSig('.',  TEff(Stk(R, [ea]), Stk(R, [])));
   AddSig('CR', TEff(Stk(R, []), Stk(R, [])));
+
+  (* ABORT diverges: it never returns, so it is callable on any stack and leaves
+     an arbitrary one. The input row swallows the current stack and the output is
+     a fresh, independent row (row 1 here), so code after ABORT is dead and types
+     against anything, and `flag IF ABORT THEN` unifies the abort arm's fresh
+     output with the fall-through arm. *)
+  AddSig('ABORT', TEff(Stk(R, []), Stk(1, [])));
 
   (* Simple numeric prelude words (Int only for now; Real overloads deferred). *)
   AddSig('ABS', TEff(Stk(R, [TBase(btInt)]), Stk(R, [TBase(btInt)])));
