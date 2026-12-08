@@ -364,6 +364,26 @@ begin
                      '( R -- R Int )');
   Ok('ann-addr-nest',': GG ( ( Addr ( Addr a ) ) -- ( Addr a ) ) @ ;',
                      '( R -- R )');
+  (* quotation types in annotations: a nested effect, element names shared with
+     the enclosing annotation, each quotation on its own row. The effect checked
+     is the whole program's, so each case uses the annotated word. *)
+  Ok('ann-quot-apply',
+     ': APPLY1 ( a ( a -- b ) -- b ) EXECUTE ;  5 [: 1 + ;] APPLY1',
+     '( R -- R Int )');
+  Ok('ann-quot-str',
+     ': APPLY1 ( a ( a -- b ) -- b ) EXECUTE ;  5 [: >STR ;] APPLY1',
+     '( R -- R String )');
+  Ok('ann-quot-neutral',
+     ': RUN0 ( ( -- ) -- ) EXECUTE ;  [: ;] RUN0',
+     '( R -- R )');
+  Ok('ann-quot-veceach',
+     ': WALK ( ( Vector a ) ( a -- ) -- ) VEC-EACH ;'
+     + '  VEC-NEW 5 OVER VEC-PUSH [: DROP ;] WALK',
+     '( R -- R )');
+  Bad('ann-quot-mismatch',
+      ': APPLYR ( ( Real -- Real ) -- ) 1 SWAP EXECUTE DROP ;'); (* feeds Int to a Real quot *)
+  Bad('ann-quot-badout',
+      ': BADQ ( ( -- Int ) -- String ) EXECUTE ;'); (* body yields Int, ann String *)
 
   (* negatives *)
   Bad('mem-store-clash','VARIABLE V  "x" V !');  (* store String into Addr Int *)

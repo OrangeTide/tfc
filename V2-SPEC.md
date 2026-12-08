@@ -660,9 +660,9 @@ Progress:
   `( R a ( R a -- S b ) -- S b )` style effects. This drove a correctness fix to
   stack unification (recurse and re-normalize after each paired element, instead
   of pairing then binding the tail, which could bind a row twice when an element
-  was itself a quotation). Nested quotation types inside a `( -- )` annotation
-  are not parsed yet; higher-order words rely on inference meanwhile. Covered by
-  new `tctest` cases.
+  was itself a quotation). Nested quotation types inside an annotation are parsed
+  (see the quotation-annotation entry below); before that, higher-order words
+  relied on inference. Covered by new `tctest` cases.
 - **Step 5 done.** Numeric overloading and conversions. `+ - * / MOD` and the
   comparisons `= < > <= >= <>` are no longer monomorphic table entries; a single
   `ComposeArith` special form resolves each instance from the two operand types
@@ -947,6 +947,25 @@ Progress:
   polymorphic parent method; tightening to full equal-or-more-general conformance
   is a later refinement. Covered by `tctest` cases (`obj-override-ok`,
   `obj-override-clash`).
+- **Quotation types in annotations added.** The annotation grammar now parses a
+  nested stack effect as a quotation type, the Stage 0 extension the container
+  note deferred. A parenthesized group whose head is not a container constructor
+  (`Addr`/`Vector`) and which contains a `--` is read as a quotation, for example
+  `( a -- )`, `( a -- b )`, or `( -- )`. Element names are shared with the
+  enclosing annotation (`ParseAnnType` is nested inside the outer `VarFor` scope),
+  so the `a` in `( ( Vector a ) ( a -- ) -- )` is one element type; each quotation
+  gets its own fresh row, so it stays polymorphic in its rest, matching the
+  hand-coded `VEC-EACH` signature. This lets a higher-order word declare its
+  contract instead of leaning on inference: `: APPLY1 ( a ( a -- b ) -- b )
+  EXECUTE ;` and a Forth `: WALK ( ( Vector a ) ( a -- ) -- ) VEC-EACH ;` now
+  type-check and run through the gate. The annotation names the type but does not
+  change how the body is checked, so a body that duplicates a quotation and keeps
+  a copy on the stack across `EXECUTE` is still rejected (the row-based recursive
+  stack); consume-once bodies and forwarders to a primitive are fine. The engine
+  already skips the whole nested-paren annotation as a comment. Covered by new
+  `tctest` cases (`ann-quot-apply`, `ann-quot-str`, `ann-quot-neutral`,
+  `ann-quot-veceach`, and the `ann-quot-mismatch`/`ann-quot-badout` rejects) and
+  runtime lines in `tests/torture2.fth`.
 
 ### Incremental re-check of the accepted context (done)
 
@@ -1182,12 +1201,13 @@ Recommended framework, staged so each stage stands alone:
   rejects as a recursive stack (the quotation's input row would have to contain
   itself). As a primitive, `VEC-EACH` carries a hand-coded signature whose
   callback uses its own row, independent of the caller's, so it stays polymorphic
-  in whatever sits below the element. Deferred: typed globals (a vector cannot yet
-  be stored in a `VARIABLE`, which is `(Addr Int)`, nor captured by an
-  undetermined `CONSTANT`); a `VEC-MAP` that builds a new vector of a second
-  element type; and the Stage 0 grammar extension for nested quotation types in
-  annotations, which would let higher-order helpers be written and annotated in
-  Forth instead of baked in as primitives.
+  in whatever sits below the element. Nested quotation types in annotations are
+  now supported (see the progress entry above), so a higher-order helper that
+  forwards to `VEC-EACH` can be written and annotated in Forth; `VEC-EACH` itself
+  stays a primitive because its own body would keep the quotation on the stack
+  across `EXECUTE`. Deferred: typed globals (a vector cannot yet be stored in a
+  `VARIABLE`, which is `(Addr Int)`, nor captured by an undetermined `CONSTANT`);
+  and a `VEC-MAP` that builds a new vector of a second element type.
 - Stage 2, optional: user-declarable parametric type constructors (generic
   objects, for example `OBJECT (Pair a b) ...`), if first-class user-defined
   generic containers are wanted beyond the built-in `Vector`. This is the largest

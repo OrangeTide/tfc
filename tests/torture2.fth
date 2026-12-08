@@ -109,6 +109,15 @@ V3 DUP VEC-POP DROP VEC-LEN 2 = T?
 0 VALUE VACC
 : VADD ( Int -- ) VACC + TO VACC ;
 V3 [: VADD ;] VEC-EACH VACC 60 = T?
+\ nested quotation types in annotations: a higher-order word can name a
+\ quotation parameter in its signature. WALK forwards to VEC-EACH; APPLY1
+\ applies a one-in/one-out quotation to a value.
+: WALK ( ( Vector a ) ( a -- ) -- ) VEC-EACH ;
+0 TO VACC
+V3 [: VADD ;] WALK VACC 60 = T?
+: APPLY1 ( a ( a -- b ) -- b ) EXECUTE ;
+5 [: 1 + ;] APPLY1 6 = T?
+"hi" [: STRLEN ;] APPLY1 2 = T?
 
 \ typed return stack: >R R> R@
 : NIPMID ( a b c -- a c ) >R DROP R> ;

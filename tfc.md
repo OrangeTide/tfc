@@ -103,8 +103,27 @@ A stack-effect annotation may name a compound type, not just a base type or a
 one-letter type variable. An address is written with spaced parens as a group,
 `( Addr T )`, where `T` is any type, including a variable or another address:
 `: FETCH ( ( Addr Int ) -- Int ) @ ;` or, polymorphically,
-`: GET ( ( Addr a ) -- a ) @ ;`. The engine skips the whole annotation as a
-comment, nested parens included.
+`: GET ( ( Addr a ) -- a ) @ ;`. A vector is written the same way, `( Vector T )`.
+The engine skips the whole annotation as a comment, nested parens included.
+
+A quotation parameter is named by its own stack effect, a nested group with a
+`--`: `( a -- )` consumes one element, `( a -- b )` maps one to another. Element
+names are shared with the enclosing annotation, so the `a` in
+`( ( Vector a ) ( a -- ) -- )` is one element type. Each quotation keeps its own
+row, so it stays polymorphic in whatever sits below it on the stack. This lets a
+higher-order word declare its contract:
+
+```
+: APPLY1 ( a ( a -- b ) -- b ) EXECUTE ;
+5 [: 1 + ;] APPLY1 .            \ 6
+: WALK ( ( Vector a ) ( a -- ) -- ) VEC-EACH ;
+```
+
+An annotation names a quotation's type but does not change how its body is
+checked. A body that duplicates a quotation and runs it while keeping a copy on
+the stack is still rejected (the row-based check sees the quotation's input
+depending on itself). A word that consumes a quotation once, or forwards it to a
+primitive like `VEC-EACH`, is fine.
 
 ## Stacks and stack effects
 
@@ -331,8 +350,9 @@ the stack beneath it.
 5 [: 2 + ;] APPLY .          \ 7
 ```
 
-A stack-effect annotation cannot itself name a quotation type, because its inner
-`--` would read as a second arrow, so leave such a word's effect to inference.
+A stack-effect annotation can name a quotation type as a nested group with its
+own `--` (see the annotation note near the top), so a higher-order word's
+contract can be written out rather than left to inference.
 
 A quotation gets its own return stack and must leave it balanced. It may contain
 control flow and may read an enclosing local while that frame is live.

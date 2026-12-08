@@ -1983,13 +1983,20 @@ var
   end;
 
   (* Parse one type, advancing i past it. A bare token is a base type or an
-     element variable; a parenthesized group is a compound type. The only
-     constructor for now is `( Addr <type> )`, a typed address, parsed
-     recursively so `( Addr ( Addr a ) )` and the like work. The same grammar is
-     where applied container constructors like `( Vector a )` and quotation types
-     will attach later. *)
+     element variable; a parenthesized group is a compound type. The container
+     constructors `( Addr <type> )` and `( Vector <type> )` are parsed
+     recursively, so `( Addr ( Addr a ) )` and the like work. A parenthesized
+     group with a `--` is a quotation type, a nested stack effect written the
+     same way as the top-level annotation, for example `( a -- )` or
+     `( Int Int -- Int )`. Element names are shared with the enclosing
+     annotation, so the `a` in `( ( Vector a ) ( a -- ) -- )` is one element
+     type; each quotation gets its own fresh row, so it stays polymorphic in
+     whatever sits below it on the stack. *)
   function ParseAnnType(out ty: PTerm): Boolean;
-  var inner: PTerm; head: ShortString;
+  var
+    inner, t2: PTerm; head: ShortString;
+    qRow, qSide: Integer;
+    qIn, qOut: array of PTerm;
   begin
     if (i < n) and (toks[i] = '(') then
     begin
@@ -2006,8 +2013,39 @@ var
         if head = 'ADDR' then ty := MkAddr(inner) else ty := MkVec(inner);
         Exit(True);
       end;
-      err := 'annotation type: unknown type constructor ' + toks[i];
-      Exit(False);
+      (* Not a constructor: a quotation type, parsed as a nested effect with its
+         own row. The element-name scope is the enclosing VarFor. *)
+      qRow := FreshRow;
+      qSide := 0;
+      SetLength(qIn, 0); SetLength(qOut, 0);
+      while (i < n) and (toks[i] <> ')') do
+      begin
+        if toks[i] = '--' then
+        begin
+          if qSide = 1 then begin err := 'quotation annotation has two --'; Exit(False); end;
+          qSide := 1;
+          Inc(i);
+        end
+        else
+        begin
+          if not ParseAnnType(t2) then Exit(False);
+          if qSide = 0 then
+          begin
+            SetLength(qIn, Length(qIn) + 1); qIn[High(qIn)] := t2;
+          end
+          else
+          begin
+            SetLength(qOut, Length(qOut) + 1); qOut[High(qOut)] := t2;
+          end;
+        end;
+      end;
+      if (i >= n) or (toks[i] <> ')') then
+      begin err := 'quotation annotation missing )'; Exit(False); end;
+      if qSide = 0 then
+      begin err := 'quotation annotation missing --'; Exit(False); end;
+      Inc(i);               (* past ')' *)
+      ty := MkQuot(NewEffect(Stk(qRow, qIn), Stk(qRow, qOut)));
+      Exit(True);
     end;
     if i >= n then begin err := 'annotation type: unexpected end'; Exit(False); end;
     if not TypeByName(toks[i], ty) then ty := VarFor(toks[i]);
