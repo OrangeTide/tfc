@@ -92,6 +92,17 @@ ANSWER 42 = T?
 99 2 SCORES !
 2 SCORES @ 99 = T?
 
+\ generic vector: one container, parametric over its element type. Int elements,
+\ index, length, and in-place set.
+: V3 ( -- ( Vector Int ) ) VEC-NEW 10 OVER VEC-PUSH 20 OVER VEC-PUSH 30 OVER VEC-PUSH ;
+V3 VEC-LEN 3 = T?
+V3 1 VEC-AT 20 = T?
+V3 DUP 1 99 VEC-SET 1 VEC-AT 99 = T?
+\ the same container holds managed values (strings) with no change
+: VS ( -- ( Vector String ) ) VEC-NEW "a" OVER VEC-PUSH "b" OVER VEC-PUSH ;
+VS 0 VEC-AT "a" = T?
+VS VEC-LEN 2 = T?
+
 \ typed return stack: >R R> R@
 : NIPMID ( a b c -- a c ) >R DROP R> ;
 1 2 3 NIPMID 3 = T? 1 = T?

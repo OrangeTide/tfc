@@ -1155,16 +1155,29 @@ Recommended framework, staged so each stage stands alone:
   annotated, concretely (`( ( Addr Int ) -- Int )`) or polymorphically
   (`( ( Addr a ) -- a )`). Covered by `tctest` `ann-*` cases and a runtime line
   in `tests/torture2.fth`.
-- Stage 1, one built-in generic container: a value-cell vector `(Vector a)`,
-  backed by a growable `TForthValue` store (the `ObjStore` machinery generalized
-  from fixed records to a resizable buffer). Primitives, typed parametrically:
+- Stage 1, one built-in generic container (done): a value-cell vector
+  `(Vector a)`. In the checker `tkVec` is a one-parameter type constructor
+  threaded by unification, mirroring `tkAddr`: it is invariant in its element (a
+  mutable container is neither covariant nor contravariant), and the annotation
+  grammar from Stage 0 accepts `( Vector T )` alongside `( Addr T )`. At run time
+  a new `TForthType` variant `ftVector` holds an index into `VecStore`, a growable
+  array of value cells with a logical length, so the element type is erased and
+  one implementation serves `Int`, `String`, objects, anything. The words are
   `VEC-NEW ( -- (Vector a) )`, `VEC-PUSH ( a (Vector a) -- )`,
-  `VEC-AT ( (Vector a) Int -- a )`, `VEC-SET ( a (Vector a) Int -- )`,
-  `VEC-LEN ( (Vector a) -- Int )`. `a` is erased to a cell at run time, so one
-  implementation serves every element type, including strings and objects. This
-  is the 80/20: stack, queue, list, set, and (with a key/value pair) a simple map
-  all build on `Vector` in the prelude, so a single parametric constructor plus
-  the object model already covers most container types.
+  `VEC-AT ( (Vector a) Int -- a )`, `VEC-SET ( (Vector a) Int a -- )` (the value
+  last, matching `VEC-AT`'s prefix), and `VEC-LEN ( (Vector a) -- Int )`;
+  out-of-range `VEC-AT`/`VEC-SET` raise a `RECOVER`-catchable error. A value
+  restriction guards soundness: `CONSTANT` and `VALUE` reject a container whose
+  element type is still a free variable, because that binding aliases one vector
+  while its element would generalize per use, so the same vector could be written
+  and read at two types. A word that allocates a fresh vector per call is
+  unaffected, which is the common case. Covered by `tctest` `vec-*` cases and
+  runtime lines in `tests/torture2.fth`. Stack, queue, list, set, and (with a
+  key/value pair) a simple map now build on `Vector` as ordinary definitions, so
+  a single parametric constructor plus the object model covers most container
+  types. Deferred: typed globals (a vector cannot yet be stored in a `VARIABLE`,
+  which is `(Addr Int)`, nor captured by an undetermined `CONSTANT`), and
+  `VEC-POP`/iteration helpers, which belong in the prelude.
 - Stage 2, optional: user-declarable parametric type constructors (generic
   objects, for example `OBJECT (Pair a b) ...`), if first-class user-defined
   generic containers are wanted beyond the built-in `Vector`. This is the largest

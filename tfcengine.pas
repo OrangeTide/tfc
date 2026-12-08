@@ -166,7 +166,7 @@ begin
 end;
 
 type
-  TForthType = (ftInteger, ftDouble, ftReal, ftString, ftCodeAddr, ftDataAddr, ftObject);
+  TForthType = (ftInteger, ftDouble, ftReal, ftString, ftCodeAddr, ftDataAddr, ftObject, ftVector);
   TNumOp = (noAdd, noSub, noMul, noDiv, noMod);
   PShortString = ^ShortString;
 
@@ -180,6 +180,7 @@ type
       ftCodeAddr: (CodeAddr: Pointer);
       ftDataAddr: (DataAddr: Integer);
       ftObject:   (ObjType: Integer; ObjIndex: Integer);  (* handle: type id + base slot *)
+      ftVector:   (VecIndex: Integer);  (* handle into VecStore; element type erased *)
   end;
   PForthValue = ^TForthValue;
 
@@ -471,6 +472,14 @@ var
   CompMethodType: Integer = -1;
   CompMethodSel: ShortString = '';
 
+  (* Generic vectors (the Vector a container). Each is a growable array of value
+     cells; a vector value on the stack is an index into VecStore. The element
+     type is tracked by the checker and erased here, so the cells hold any value.
+     Items over-allocates and Len is the logical length, so a run of VEC-PUSH
+     stays amortized O(1). Like objects, vectors are handles into a store that is
+     dropped wholesale on a full engine reset rather than freed one at a time. *)
+  VecStore: array of record Items: array of TForthValue; Len: Integer; end;
+
   (* Pictured numeric output hold buffer, built right to left by # / #S / HOLD /
      SIGN between <# and #>. *)
   PicBuf: ShortString = '';
@@ -608,6 +617,16 @@ function MakeInt(val: Integer): TForthValue;
 begin
   Result.VType := ftInteger;
   Result.IntVal := val;
+end;
+
+(* Allocate a fresh empty vector and return a handle to it. *)
+function MakeVector: TForthValue;
+begin
+  SetLength(VecStore, Length(VecStore) + 1);
+  SetLength(VecStore[High(VecStore)].Items, 0);
+  VecStore[High(VecStore)].Len := 0;
+  Result.VType := ftVector;
+  Result.VecIndex := High(VecStore);
 end;
 
 function MakeReal(val: Real): TForthValue;
@@ -1014,6 +1033,7 @@ begin
     ftDataAddr: Result := '$' + IntToHex(v.DataAddr, 4);
     ftCodeAddr: Result := '$' + IntToHex(PtruInt(v.CodeAddr), 8);
     ftObject:   Result := '<obj ' + IntToStr(v.ObjType) + ':' + IntToStr(DecodeObjBase(v.ObjIndex)) + '>';
+    ftVector:   Result := '<vector ' + IntToStr(v.VecIndex) + ' len ' + IntToStr(VecStore[v.VecIndex].Len) + '>';
   else
     Result := '';
   end;
@@ -1182,6 +1202,8 @@ begin
     (* Object identity: the same instance, including the generation, so a stale
        handle and a live one to a reused slot are not equal. *)
     eq := (v1.ObjType = v2.ObjType) and (v1.ObjIndex = v2.ObjIndex)
+  else if (v1.VType = ftVector) and (v2.VType = ftVector) then
+    eq := (v1.VecIndex = v2.VecIndex)   (* vector identity: the same handle *)
   else
     eq := False;
   FreeValue(v1); FreeValue(v2);
@@ -3497,6 +3519,78 @@ begin
   if impl = nil then
     raise Exception.Create('no method ' + Selectors[sidx].SName + ' for ' + ObjTypes[tid].TName);
   RunMethodImpl(impl);
+end;
+
+(* --- Generic vectors (Vector a) --- *)
+
+(* Pop a vector handle and return its store index, checking it is really a vector
+   and the handle is in range. The checker already guarantees the type, so this
+   only guards against a corrupt handle. *)
+function PopVec(const op: ShortString): Integer;
+var v: TForthValue;
+begin
+  v := PopD;
+  if v.VType <> ftVector then raise Exception.Create(op + ': not a vector');
+  if (v.VecIndex < 0) or (v.VecIndex > High(VecStore)) then
+    raise Exception.Create(op + ': bad vector handle');
+  Result := v.VecIndex;
+end;
+
+procedure OpVecNew; (* VEC-NEW ( -- vec ) *)
+begin
+  PushD(MakeVector);
+end;
+
+procedure OpVecPush; (* VEC-PUSH ( a vec -- ) *)
+var vi: Integer; val: TForthValue;
+begin
+  vi := PopVec('VEC-PUSH');
+  val := PopD;                 (* ownership moves into the vector *)
+  with VecStore[vi] do
+  begin
+    if Len >= Length(Items) then SetLength(Items, 8 + Length(Items) * 2);
+    Items[Len] := val;
+    Inc(Len);
+  end;
+end;
+
+procedure OpVecAt; (* VEC-AT ( vec Int -- a ) *)
+var vi, idx: Integer; iv: TForthValue;
+begin
+  iv := PopD;                  (* index on top *)
+  vi := PopVec('VEC-AT');
+  idx := iv.IntVal;
+  with VecStore[vi] do
+  begin
+    if (idx < 0) or (idx >= Len) then raise Exception.Create('VEC-AT: index out of range');
+    PushD(CloneValue(Items[idx]));
+  end;
+end;
+
+procedure OpVecSet; (* VEC-SET ( vec Int a -- ) *)
+var vi, idx: Integer; val, iv: TForthValue;
+begin
+  val := PopD;                 (* value on top *)
+  iv := PopD;                  (* then index *)
+  vi := PopVec('VEC-SET');
+  idx := iv.IntVal;
+  with VecStore[vi] do
+  begin
+    if (idx < 0) or (idx >= Len) then
+    begin
+      FreeValue(val);
+      raise Exception.Create('VEC-SET: index out of range');
+    end;
+    FreeValue(Items[idx]);
+    Items[idx] := val;         (* ownership moves in *)
+  end;
+end;
+
+procedure OpVecLen; (* VEC-LEN ( vec -- Int ) *)
+var vi: Integer;
+begin
+  vi := PopVec('VEC-LEN');
+  PushD(MakeInt(VecStore[vi].Len));
 end;
 
 (* SUPER <selector> : inside a method body, compile a direct call to the parent
@@ -6271,6 +6365,11 @@ begin
   AddWord('LOOP', @OpCompLoop, True);
   AddWord('I', @OpI);
   AddWord('J', @OpJ);
+  AddWord('VEC-NEW', @OpVecNew);
+  AddWord('VEC-PUSH', @OpVecPush);
+  AddWord('VEC-AT', @OpVecAt);
+  AddWord('VEC-SET', @OpVecSet);
+  AddWord('VEC-LEN', @OpVecLen);
   AddWord('BEGIN', @OpBegin, True);
   AddWord('WHILE', @OpWhile, True);
   AddWord('REPEAT', @OpRepeat, True);
@@ -7338,6 +7437,7 @@ begin
   FillChar(ObjSlots, SizeOf(ObjSlots), 0);
   SetLength(ObjTypes, BaseObjTypesLen);
   SetLength(Selectors, BaseSelectorsLen);
+  SetLength(VecStore, 0);   (* drop all vectors; none exist at base *)
 
   (* Metacompiler target image and dictionary. *)
   tw := TargetDict;

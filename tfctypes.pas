@@ -20,7 +20,7 @@ interface
 
 type
   TBaseType = (btInt, btReal, btBool, btString);
-  TTermKind = (tkBase, tkElemVar, tkQuot, tkObj, tkAddr, tkSelf);
+  TTermKind = (tkBase, tkElemVar, tkQuot, tkObj, tkAddr, tkSelf, tkVec);
 
   PTerm = ^TTerm;
   PEffect = ^TEffect;
@@ -38,7 +38,7 @@ type
     VarId: Integer;        (* tkElemVar *)
     QEff: PEffect;         (* tkQuot *)
     ObjId: Integer;        (* tkObj: index into the type table *)
-    Elem: PTerm;           (* tkAddr: the pointed-at element type *)
+    Elem: PTerm;           (* tkAddr: pointed-at element; tkVec: element type *)
   end;
 
   TEffect = record
@@ -184,6 +184,13 @@ begin
   Result^.Elem := elem;
 end;
 
+function MkVec(elem: PTerm): PTerm;
+begin
+  Result := NewTerm;
+  Result^.Kind := tkVec;
+  Result^.Elem := elem;
+end;
+
 function FreshElem: PTerm;
 begin
   Result := NewTerm;
@@ -279,7 +286,7 @@ begin
     tkElemVar: Result := (t^.VarId = v);
     tkQuot: Result := OccursElemStack(v, t^.QEff^.Inp) or
                       OccursElemStack(v, t^.QEff^.Outp);
-    tkAddr: Result := OccursElem(v, t^.Elem);
+    tkAddr, tkVec: Result := OccursElem(v, t^.Elem);
   else
     Result := False;
   end;
@@ -303,8 +310,47 @@ begin
   t := Resolve(t);
   if t^.Kind = tkQuot then
     Result := OccursRowStack(r, t^.QEff^.Inp) or OccursRowStack(r, t^.QEff^.Outp)
-  else if t^.Kind = tkAddr then
+  else if (t^.Kind = tkAddr) or (t^.Kind = tkVec) then
     Result := OccursRowTerm(r, t^.Elem)
+  else
+    Result := False;
+end;
+
+(* Does a free (unbound) element variable appear anywhere in t? *)
+function HasFreeElem(t: PTerm): Boolean; forward;
+
+function HasFreeElemStack(const s0: TStackType): Boolean;
+var s: TStackType; i: Integer;
+begin
+  s := NormStack(s0);
+  for i := 0 to High(s.Elems) do
+    if HasFreeElem(s.Elems[i]) then Exit(True);
+  Result := False;
+end;
+
+function HasFreeElem(t: PTerm): Boolean;
+begin
+  t := Resolve(t);
+  case t^.Kind of
+    tkElemVar: Result := True;
+    tkAddr, tkVec: Result := HasFreeElem(t^.Elem);
+    tkQuot: Result := HasFreeElemStack(t^.QEff^.Inp) or HasFreeElemStack(t^.QEff^.Outp);
+  else
+    Result := False;
+  end;
+end;
+
+(* True if t is a mutable container (Vector or Addr) whose element type still has
+   a free element variable. The value restriction: such a value must not be
+   captured by a CONSTANT or VALUE, because that binding aliases one container
+   while its element type would be generalized and instantiated fresh per use, so
+   the same container could be written and read at different element types. A
+   word that allocates a fresh container per call is unaffected. *)
+function ContainerFreeElem(t: PTerm): Boolean;
+begin
+  t := Resolve(t);
+  if (t^.Kind = tkVec) or (t^.Kind = tkAddr) then
+    Result := HasFreeElem(t^.Elem)
   else
     Result := False;
 end;
@@ -405,6 +451,11 @@ begin
   if (b^.Kind = tkSelf) and (a^.Kind = tkObj) and (a^.ObjId = CurSelfType) then Exit(True);
   if (a^.Kind = tkAddr) and (b^.Kind = tkAddr) then
     Exit(UnifyTermInvariant(a^.Elem, b^.Elem));  (* Addr a ~ Addr b iff a ~ b, exactly *)
+  if (a^.Kind = tkVec) and (b^.Kind = tkVec) then
+    (* Vector a ~ Vector b iff a ~ b, exactly. A vector is mutable, so its element
+       is invariant: a Vector of a child is not a Vector of a parent, or a stored
+       child could be read back where a parent is promised and vice versa. *)
+    Exit(UnifyTermInvariant(a^.Elem, b^.Elem));
   UnifyErr := 'cannot unify ' + TermStr(a) + ' with ' + TermStr(b);
   Result := False;
 end;
@@ -527,6 +578,7 @@ begin
     tkElemVar: Result := MapElem(t^.VarId);
     tkQuot: Result := MkQuot(InstEffect(t^.QEff));
     tkAddr: Result := MkAddr(InstTerm(t^.Elem));
+    tkVec: Result := MkVec(InstTerm(t^.Elem));
   else
     Result := t;
   end;
@@ -565,6 +617,7 @@ begin
     tkSelf: Result := MkObj(objId);
     tkQuot: Result := MkQuot(SubstSelfEffect(t^.QEff, objId));
     tkAddr: Result := MkAddr(SubstSelfTerm(t^.Elem, objId));
+    tkVec: Result := MkVec(SubstSelfTerm(t^.Elem, objId));
   else
     Result := t;             (* base, elemvar, obj: keep identity *)
   end;
@@ -603,6 +656,7 @@ begin
     tkElemVar: Result := t;                  (* unbound var: keep it *)
     tkQuot: Result := MkQuot(ApplyEffect(t^.QEff));
     tkAddr: Result := MkAddr(ApplyTerm(t^.Elem));
+    tkVec: Result := MkVec(ApplyTerm(t^.Elem));
   else
     Result := t;
   end;
@@ -676,6 +730,11 @@ end;
 function TAddr(elem: PTerm): PTerm;
 begin
   Result := TNewTerm; Result^.Kind := tkAddr; Result^.Elem := elem;
+end;
+
+function TVec(elem: PTerm): PTerm;
+begin
+  Result := TNewTerm; Result^.Kind := tkVec; Result^.Elem := elem;
 end;
 
 function TObj(id: Integer): PTerm;
@@ -772,6 +831,16 @@ begin
   AddSig('I',  TEff(Stk(R, []), Stk(R, [TBase(btInt)])));
   AddSig('J',  TEff(Stk(R, []), Stk(R, [TBase(btInt)])));
 
+  (* Generic growable vector, parametric over its element type. The element is a
+     checker-only parameter, erased to a value cell at run time, so one runtime
+     serves every element type (Stage 1 of the container framework). VEC-SET and
+     VEC-AT share the ( Vector a ) Int prefix. *)
+  AddSig('VEC-NEW',  TEff(Stk(R, []), Stk(R, [TVec(ea)])));
+  AddSig('VEC-PUSH', TEff(Stk(R, [ea, TVec(ea)]), Stk(R, [])));
+  AddSig('VEC-AT',   TEff(Stk(R, [TVec(ea), TBase(btInt)]), Stk(R, [ea])));
+  AddSig('VEC-SET',  TEff(Stk(R, [TVec(ea), TBase(btInt), ea]), Stk(R, [])));
+  AddSig('VEC-LEN',  TEff(Stk(R, [TVec(ea)]), Stk(R, [TBase(btInt)])));
+
   TmplRowN := 1;
   TemplatesBuilt := True;
 end;
@@ -808,6 +877,7 @@ begin
     tkElemVar: Result := TElem(t^.VarId);
     tkQuot: Result := TQuot(FreezeEffect(t^.QEff));
     tkAddr: Result := TAddr(FreezeTerm(t^.Elem));
+    tkVec: Result := TVec(FreezeTerm(t^.Elem));
     tkObj: Result := TObj(t^.ObjId);
     tkSelf: Result := TSelf;
   else
@@ -1040,6 +1110,7 @@ begin
     tkQuot: Result := '( ' + StackStr(t^.QEff^.Inp) + '-- ' + StackStr(t^.QEff^.Outp) + ')';
     tkObj: Result := TypeTable[t^.ObjId].Name;
     tkAddr: Result := '(Addr ' + TermStr(t^.Elem) + ')';
+    tkVec: Result := '(Vector ' + TermStr(t^.Elem) + ')';
     tkSelf: Result := 'Self';
   else
     Result := '?';
@@ -1738,8 +1809,11 @@ begin
       Inc(i);
       if i >= n then begin err := 'CONSTANT missing name'; Exit(False); end;
       EnsureTop(run^.Outp, top, rest);          (* the value gives the type *)
+      vt := ApplyTerm(top);
+      if ContainerFreeElem(vt) then
+      begin err := 'CONSTANT ' + toks[i] + ': a container needs a determined element type here'; Exit(False); end;
       Rp := FreshRow;
-      AddUserSig(toks[i], NewEffect(Stk(Rp, []), Stk(Rp, [ApplyTerm(top)])));
+      AddUserSig(toks[i], NewEffect(Stk(Rp, []), Stk(Rp, [vt])));
       run^.Outp := rest;
       Inc(i);
     end
@@ -1749,6 +1823,8 @@ begin
       if i >= n then begin err := 'VALUE missing name'; Exit(False); end;
       EnsureTop(run^.Outp, top, rest);
       vt := ApplyTerm(top);
+      if ContainerFreeElem(vt) then
+      begin err := 'VALUE ' + toks[i] + ': a container needs a determined element type here'; Exit(False); end;
       AddValueName(toks[i], vt);                (* TO may store this type *)
       Rp := FreshRow;
       AddUserSig(toks[i], NewEffect(Stk(Rp, []), Stk(Rp, [vt])));
@@ -1910,14 +1986,14 @@ var
       Inc(i);               (* past '(' *)
       if i >= n then begin err := 'annotation type: unexpected end'; Exit(False); end;
       head := UpperCase(toks[i]);
-      if head = 'ADDR' then
+      if (head = 'ADDR') or (head = 'VECTOR') then
       begin
-        Inc(i);             (* past Addr *)
+        Inc(i);             (* past the constructor name *)
         if not ParseAnnType(inner) then Exit(False);
         if (i >= n) or (toks[i] <> ')') then
-        begin err := 'annotation type: ( Addr ... missing )'; Exit(False); end;
+        begin err := 'annotation type: ( ' + head + ' ... missing )'; Exit(False); end;
         Inc(i);             (* past ')' *)
-        ty := MkAddr(inner);
+        if head = 'ADDR' then ty := MkAddr(inner) else ty := MkVec(inner);
         Exit(True);
       end;
       err := 'annotation type: unknown type constructor ' + toks[i];

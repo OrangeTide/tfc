@@ -371,7 +371,20 @@ begin
   Bad('mem-to-clash',   '0 VALUE CT  "x" TO CT');(* TO type mismatch *)
   Bad('ann-addr-out',   ': BAD ( ( Addr Int ) -- Real ) @ ;'); (* body Int, ann Real *)
   Bad('ann-addr-bad',   ': BAD ( ( Addr ) -- Int ) @ ;');      (* Addr needs an element *)
-  Bad('ann-ctor-unknown',': BAD ( ( Vector a ) -- a ) DROP 0 ;'); (* no such constructor *)
+  Bad('ann-ctor-unknown',': BAD ( ( List a ) -- a ) DROP 0 ;'); (* no such constructor *)
+
+  (* generic vector (Stage 1): one parametric container, element type erased at
+     run time *)
+  Ok('vec-new',   'VEC-NEW',                  '( R -- R (Vector a) )');
+  Ok('vec-len',   'VEC-NEW VEC-LEN',          '( R -- R Int )');
+  Ok('vec-push',  'VEC-NEW 5 OVER VEC-PUSH',  '( R -- R (Vector Int) )');
+  Ok('vec-at',    'VEC-NEW 5 OVER VEC-PUSH 0 VEC-AT', '( R -- R Int )');
+  Ok('vec-str',   'VEC-NEW "x" OVER VEC-PUSH 0 VEC-AT', '( R -- R String )');
+  Ok('vec-poly',  ': FIRST ( ( Vector a ) -- a ) 0 VEC-AT ;  VEC-NEW 3 OVER VEC-PUSH FIRST',
+                  '( R -- R Int )');
+  Bad('vec-mix',  'VEC-NEW 5 OVER VEC-PUSH "x" OVER VEC-PUSH'); (* one vector, two types *)
+  Bad('vec-elem-addr','VEC-NEW @');            (* a vector is not an address *)
+  Bad('vec-const-poly','VEC-NEW CONSTANT V');  (* value restriction: undetermined element *)
   Bad('mem-to-notvalue','VARIABLE V  5 TO V');   (* V is not a VALUE *)
   Bad('mem-const-noname','42 CONSTANT');         (* missing name *)
 

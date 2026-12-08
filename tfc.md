@@ -568,6 +568,44 @@ that result is rejected. The two arms of an `IF` must still have the same type;
 there is no common-ancestor join yet. Subtyping through a type variable or a
 quotation argument is not supported in this cut.
 
+## Vectors
+
+`Vector a` is a growable array, generic over its element type. One container type
+serves every element: the element type is tracked by the checker and erased at
+run time, so a vector holds `Int`, `String`, an object, or whatever `a` resolves
+to, with no per-type boilerplate. The words:
+
+```
+VEC-NEW  ( -- ( Vector a ) )           a fresh empty vector
+VEC-PUSH ( a ( Vector a ) -- )         append an element
+VEC-AT   ( ( Vector a ) Int -- a )     read element at an index
+VEC-SET  ( ( Vector a ) Int a -- )     overwrite element at an index
+VEC-LEN  ( ( Vector a ) -- Int )       current length
+```
+
+```
+: V3 ( -- ( Vector Int ) ) VEC-NEW 10 OVER VEC-PUSH 20 OVER VEC-PUSH ;
+V3 VEC-LEN .          \ 2
+V3 1 VEC-AT .         \ 20
+```
+
+The element type is fixed by use. A fresh `VEC-NEW` has an undetermined element;
+the first `VEC-PUSH` (or an annotation like `( Vector Int )`) pins it, and after
+that a value of a different type is a type error. A vector is mutable, so its
+element type is invariant: a `Vector BOX` is not a `Vector SHAPE`, even though a
+`BOX` is a `SHAPE`, because a stored child could be read back where a parent was
+promised, or a parent written where a child is required.
+
+`VEC-AT` and `VEC-SET` raise a runtime error on an index outside `0 .. len-1`,
+which `RECOVER` can catch.
+
+A vector cannot be captured by `CONSTANT` or `VALUE` while its element type is
+still undetermined. The binding would name one container but let each use pick a
+fresh element type, so the same vector could be written and read at different
+types. Give it a determined element first, or keep it on the stack and pass it
+as an argument. Stacks, queues, and the like are built from `Vector` as ordinary
+word definitions.
+
 ## Bundling a custom tfc
 
 To ship a tfc that boots with your own library of words, bake a Forth source
