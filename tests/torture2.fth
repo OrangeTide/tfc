@@ -118,5 +118,20 @@ OBJECT POINT3 EXTENDS POINT FIELD .Z ( Int ) END-OBJECT
 POINT3 NEW 7 OVER .Y! DUP .Y 7 = T? DROP
 POINT3 NEW 9 OVER .Z! .Z 9 = T?
 
+\ self-return re-typing: an inherited Self-returning .init yields the child, so
+\ a child-only field is reachable on the result of NEW
+OBJECT BASE FIELD .A ( Int ) END-OBJECT
+M: BASE .init { v self } v self .A! self ;
+OBJECT SUB EXTENDS BASE FIELD .B ( Int ) END-OBJECT
+5 SUB NEW 9 OVER .B! DUP .A 5 = T? .B 9 = T?
+
+\ SUPER: a child .init chains to the parent's .init, then sets its own field
+M: SUB .init { v self } v self SUPER .init 7 SWAP .B! self ;
+5 SUB NEW DUP .A 5 = T? .B 7 = T?
+\ SUPER bypasses the override and calls the parent method (no self-recursion)
+M: BASE .val { self } self .A 1 + ;
+M: SUB .val { self } self SUPER .val 100 + ;
+SUB NEW 10 OVER .A! DUP .val 111 = T? DROP
+
 CR
 "V2-SMOKE-DONE" . CR

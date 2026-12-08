@@ -20,7 +20,7 @@ interface
 
 type
   TBaseType = (btInt, btReal, btBool, btString);
-  TTermKind = (tkBase, tkElemVar, tkQuot, tkObj, tkAddr);
+  TTermKind = (tkBase, tkElemVar, tkQuot, tkObj, tkAddr, tkSelf);
 
   PTerm = ^TTerm;
   PEffect = ^TEffect;
@@ -98,6 +98,11 @@ var
      and reset per run. Method effect pointers live in EffArena, freed there. *)
   TypeTable: array of TTypeDesc;
 
+  (* The type whose method body is being checked, or -1 at the top level. A
+     Self term unifies with this concrete type (so field accessors, which have
+     concrete receivers, compose against `self`), and SUPER reads its parent. *)
+  CurSelfType: Integer = -1;
+
 procedure ResetTypes;
 var i: Integer;
 begin
@@ -109,6 +114,7 @@ begin
   SetLength(RowBound, 0);
   SetLength(RowVal, 0);
   SetLength(TypeTable, 0);
+  CurSelfType := -1;
 end;
 
 (* --- allocation and fresh variables --- *)
@@ -132,6 +138,16 @@ begin
   Result := NewTerm;
   Result^.Kind := tkObj;
   Result^.ObjId := id;
+end;
+
+(* The receiver type inside a method body: the "Self type". It stands for the
+   static receiver type at each call site (substituted there), so a method that
+   returns its receiver reports the exact type it was called on, including a
+   child when the method was inherited from a parent. *)
+function MkSelf: PTerm;
+begin
+  Result := NewTerm;
+  Result^.Kind := tkSelf;
 end;
 
 function MkAddr(elem: PTerm): PTerm;
@@ -316,6 +332,13 @@ begin
     UnifyErr := 'cannot unify ' + TermStr(a) + ' with ' + TermStr(b);
     Exit(False);
   end;
+  (* Self is the receiver type inside a method body. It unifies with itself and
+     with the concrete type being checked, so `self` works against the concrete
+     field accessors. Call sites substitute Self away before unifying, so a Self
+     reaching here is always inside the body it belongs to. *)
+  if (a^.Kind = tkSelf) and (b^.Kind = tkSelf) then Exit(True);
+  if (a^.Kind = tkSelf) and (b^.Kind = tkObj) and (b^.ObjId = CurSelfType) then Exit(True);
+  if (b^.Kind = tkSelf) and (a^.Kind = tkObj) and (a^.ObjId = CurSelfType) then Exit(True);
   if (a^.Kind = tkAddr) and (b^.Kind = tkAddr) then
     Exit(UnifyTerm(a^.Elem, b^.Elem));  (* Addr a ~ Addr b iff a ~ b *)
   UnifyErr := 'cannot unify ' + TermStr(a) + ' with ' + TermStr(b);
@@ -451,6 +474,36 @@ begin
   SetLength(InstElem, 0);
   SetLength(InstRow, 0);
   Result := InstEffect(tmpl);
+end;
+
+(* Replace every Self term in a (freshly instantiated) effect with a concrete
+   object type. Used at a selector call site to bind Self to the static receiver
+   type, so an inherited method that returns Self reports the child type. Element
+   and row variables keep their identity, so input/output links survive. *)
+function SubstSelfTerm(t: PTerm; objId: Integer): PTerm; forward;
+
+function SubstSelfStack(const s: TStackType; objId: Integer): TStackType;
+var i: Integer;
+begin
+  Result.Row := s.Row;
+  SetLength(Result.Elems, Length(s.Elems));
+  for i := 0 to High(s.Elems) do Result.Elems[i] := SubstSelfTerm(s.Elems[i], objId);
+end;
+
+function SubstSelfEffect(e: PEffect; objId: Integer): PEffect;
+begin
+  Result := NewEffect(SubstSelfStack(e^.Inp, objId), SubstSelfStack(e^.Outp, objId));
+end;
+
+function SubstSelfTerm(t: PTerm; objId: Integer): PTerm;
+begin
+  case t^.Kind of
+    tkSelf: Result := MkObj(objId);
+    tkQuot: Result := MkQuot(SubstSelfEffect(t^.QEff, objId));
+    tkAddr: Result := MkAddr(SubstSelfTerm(t^.Elem, objId));
+  else
+    Result := t;             (* base, elemvar, obj: keep identity *)
+  end;
 end;
 
 (* --- deep resolution: materialize an effect under the current substitution --- *)
@@ -817,6 +870,7 @@ begin
     tkQuot: Result := '( ' + StackStr(t^.QEff^.Inp) + '-- ' + StackStr(t^.QEff^.Outp) + ')';
     tkObj: Result := TypeTable[t^.ObjId].Name;
     tkAddr: Result := '(Addr ' + TermStr(t^.Elem) + ')';
+    tkSelf: Result := 'Self';
   else
     Result := '?';
   end;
@@ -1018,18 +1072,6 @@ begin
   SetLength(TypeTable[typeId].Methods, Length(TypeTable[typeId].Methods) + 1);
   TypeTable[typeId].Methods[High(TypeTable[typeId].Methods)].Sel := sel;
   TypeTable[typeId].Methods[High(TypeTable[typeId].Methods)].Eff := eff;
-end;
-
-(* Clone a parent method's effect for a child, replacing the receiver (the top
-   input element) with the child's object type. Return-type Self polymorphism is
-   a deferred refinement, so other positions are copied verbatim. *)
-function RetypeReceiver(eff: PEffect; childId: Integer): PEffect;
-var inst: PEffect; ni: Integer;
-begin
-  inst := Instantiate(eff);
-  ni := Length(inst^.Inp.Elems);
-  if ni > 0 then inst^.Inp.Elems[ni - 1] := MkObj(childId);
-  Result := ApplyEffect(inst);
 end;
 
 (* Fresh instance of a token's signature. defName/defSig give the word currently
@@ -1253,23 +1295,31 @@ end;
    known object is rejected; runtime dispatch on a parent type is a v1-runtime
    concern, out of this standalone checker. *)
 function ComposeSelector(run: PEffect; const sel: ShortString; out err: AnsiString): Boolean;
-var top: PTerm; rest: TStackType; eff, inst: PEffect; id: Integer;
+var top: PTerm; rest: TStackType; eff, inst: PEffect; id: Integer; recvSelf: Boolean;
 begin
   err := '';
   EnsureTop(run^.Outp, top, rest);
   top := Resolve(top);
-  if top^.Kind <> tkObj then
+  recvSelf := top^.Kind = tkSelf;
+  if recvSelf then
+    id := CurSelfType                 (* inside a method body: self's concrete type *)
+  else if top^.Kind = tkObj then
+    id := top^.ObjId
+  else
   begin
     err := 'selector ' + sel + ' needs an object receiver, found ' + TermStr(top);
     Exit(False);
   end;
-  id := top^.ObjId;
   if not FindMethod(id, sel, eff) then
   begin
     err := 'type ' + TypeTable[id].Name + ' has no method ' + sel;
     Exit(False);
   end;
   inst := Instantiate(eff);
+  (* A concrete receiver fixes Self to its type (so an inherited Self-returning
+     method yields the child). A Self receiver keeps Self abstract, so returning
+     self stays Self and flows out to the method's own call site. *)
+  if not recvSelf then inst := SubstSelfEffect(inst, id);
   Result := ComposeEffect(run, inst, err);
 end;
 
@@ -1578,8 +1628,26 @@ begin
       pushE := NewEffect(Stk(Rp, []), Stk(Rp, [MkObj(tid)]));
       if not ComposeEffect(run, pushE, err) then Exit(False);
       if FindMethod(tid, '.init', initEff) then
-        if not ComposeEffect(run, Instantiate(initEff), err) then Exit(False);
+        if not ComposeEffect(run, SubstSelfEffect(Instantiate(initEff), tid), err) then Exit(False);
       Inc(i); Inc(i);         (* past TYPE NEW *)
+    end
+    else if utok = 'SUPER' then
+    begin
+      (* SUPER .sel calls the parent's .sel on the current (Self) receiver,
+         bypassing this type's override. Static, like Smalltalk super: it binds
+         to the parent of the type being defined, not the receiver's type. *)
+      if CurSelfType < 0 then begin err := 'SUPER is only valid in a method body'; Exit(False); end;
+      tid := TypeTable[CurSelfType].Parent;
+      if tid < 0 then
+      begin err := 'SUPER in ' + TypeTable[CurSelfType].Name + ': type has no parent'; Exit(False); end;
+      Inc(i);
+      if i >= n then begin err := 'SUPER missing selector'; Exit(False); end;
+      if not FindMethod(tid, toks[i], initEff) then
+      begin err := 'SUPER: parent ' + TypeTable[tid].Name + ' has no method ' + toks[i]; Exit(False); end;
+      (* receiver stays Self, so the parent method composes against self and a
+         Self return flows on unchanged *)
+      if not ComposeEffect(run, Instantiate(initEff), err) then Exit(False);
+      Inc(i);
     end
     else if (Length(toks[i]) >= 2) and (toks[i][1] = '.') and not IsRealLiteral(toks[i]) then
     begin
@@ -1830,10 +1898,12 @@ begin
   TypeTable[id].Parent := parent;
   TypeTable[id].Sealed := False;
   SetLength(TypeTable[id].Methods, 0);
+  (* Inherit the parent's methods verbatim. Their receiver is Self, which the
+     call site binds to the actual (child) receiver type, so no re-typing is
+     needed here and inherited Self-returning methods report the child. *)
   if parent >= 0 then
     for j := 0 to High(TypeTable[parent].Methods) do
-      AddMethod(id, TypeTable[parent].Methods[j].Sel,
-                RetypeReceiver(TypeTable[parent].Methods[j].Eff, id));
+      AddMethod(id, TypeTable[parent].Methods[j].Sel, TypeTable[parent].Methods[j].Eff);
 
   (* Each field is `FIELD .sel ( Type )`. The ( Type ) is a one-token type the
      engine skips as a comment and the checker reads. It generates a getter
@@ -1857,10 +1927,10 @@ begin
     Inc(i);                 (* past ')' *)
     setsel := sel + '!';
     Rr := FreshRow;
-    getEff := NewEffect(Stk(Rr, [MkObj(id)]), Stk(Rr, [fterm]));
+    getEff := NewEffect(Stk(Rr, [MkSelf]), Stk(Rr, [fterm]));
     AddMethod(id, sel, ApplyEffect(getEff));
     Rr := FreshRow;
-    setEff := NewEffect(Stk(Rr, [fterm, MkObj(id)]), Stk(Rr, []));
+    setEff := NewEffect(Stk(Rr, [fterm, MkSelf]), Stk(Rr, []));
     AddMethod(id, setsel, ApplyEffect(setEff));
   end;
   if i >= n then begin err := 'object ' + name + ' missing END-OBJECT'; Exit(False); end;
@@ -1891,19 +1961,20 @@ begin
   if i >= n then begin err := 'M: ' + tname + ' missing selector'; Exit(False); end;
   sel := toks[i]; Inc(i);
 
-  (* seed the body with the receiver on top of the stack *)
+  (* seed the body with the receiver (Self) on top of the stack *)
   R := FreshRow;
-  body := NewEffect(Stk(R, [MkObj(id)]), Stk(R, [MkObj(id)]));
+  body := NewEffect(Stk(R, [MkSelf]), Stk(R, [MkSelf]));
   ClearLocals;
+  CurSelfType := id;        (* Self now unifies with this type; SUPER sees its parent *)
   if not ParseLocals(toks, n, i, body, err) then
-  begin ClearLocals; err := 'in method ' + tname + ' ' + sel + ': ' + err; Exit(False); end;
+  begin ClearLocals; CurSelfType := -1; err := 'in method ' + tname + ' ' + sel + ': ' + err; Exit(False); end;
   if not ComposeSeq(body, '', nil, toks, n, i, [';'], st, err) then
   begin
-    ClearLocals;
+    ClearLocals; CurSelfType := -1;
     err := 'in method ' + tname + ' ' + sel + ': ' + err;
     Exit(False);
   end;
-  ClearLocals;
+  ClearLocals; CurSelfType := -1;
   if st <> ';' then begin err := 'method ' + tname + ' ' + sel + ' missing ;'; Exit(False); end;
   if Length(RetTypes) > 0 then
   begin err := 'method ' + tname + ' ' + sel + ' leaves items on the return stack'; Exit(False); end;

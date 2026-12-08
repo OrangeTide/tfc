@@ -3393,6 +3393,33 @@ begin
   RunMethodImpl(impl);
 end;
 
+(* SUPER <selector> : inside a method body, compile a direct call to the parent
+   type's implementation of <selector>, bypassing this type's override. Static,
+   like Smalltalk super: it binds to the parent of the type being defined, not
+   the receiver's dynamic type, and resolves at compile time. *)
+procedure OpSuper;
+var
+  sel: ShortString;
+  sidx, parent, tid: Integer;
+  impl: PWord;
+begin
+  if (State <> 1) or not CompilingMethod then
+    raise Exception.Create('SUPER is only valid in a method body');
+  tid := CompMethodType;
+  parent := ObjTypes[tid].Parent;
+  if parent < 0 then
+    raise Exception.Create('SUPER in ' + ObjTypes[tid].TName + ': type has no parent');
+  sel := NextRawToken;
+  if sel = '' then raise Exception.Create('SUPER requires a selector');
+  sidx := FindSelectorIndex(sel);
+  if sidx < 0 then
+    raise Exception.Create('SUPER: unknown selector ' + sel);
+  impl := FindMethod(sidx, parent);
+  if impl = nil then
+    raise Exception.Create('SUPER: parent ' + ObjTypes[parent].TName + ' has no method ' + sel);
+  CompileBuffer[CompilePtr] := impl; Inc(CompilePtr);
+end;
+
 (* OBJECT <name> [EXTENDS <parent>] ( -- ) begin a type; also defines <name> as
    a word pushing the type id, for NEW.  A child's slots start after the
    parent's, so parent fields keep their offsets in a child instance and a child
@@ -6230,6 +6257,7 @@ begin
   AddWord('END-OBJECT', @OpEndObject);
   AddWord('NEW', @OpNew);
   AddWord('M:', @OpMethodDef);
+  AddWord('SUPER', @OpSuper, True);
   AddWord('SEALED', @OpSealed);
   AddWord('COPY', @OpCopy);
   AddWord('DEEP-COPY', @OpDeepCopy);

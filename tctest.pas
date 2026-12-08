@@ -216,6 +216,24 @@ begin
   Ok('obj-selcoexist','OBJECT A FIELD .V ( Int ) END-OBJECT  '
                 + 'OBJECT B FIELD .V ( Real ) END-OBJECT  A NEW .V B NEW .V',
                   '( R -- R Int Real )');
+  (* a method that returns its receiver reports the type it was called on *)
+  Ok('obj-self-return','OBJECT POINT FIELD .X ( Int ) END-OBJECT  '
+                + 'M: POINT .setx { v self } v self .X! self ;  '
+                + 'POINT NEW 3 SWAP .setx .X',
+                  '( R -- R Int )');
+  (* an inherited Self-returning .init yields the child, so child fields work *)
+  Ok('obj-init-child','OBJECT BASE FIELD .A ( Int ) END-OBJECT  '
+                + 'M: BASE .init { v self } v self .A! self ;  '
+                + 'OBJECT SUB EXTENDS BASE FIELD .B ( Int ) END-OBJECT  '
+                + '5 SUB NEW .B',
+                  '( R -- R Int )');
+  (* SUPER .sel calls the parent method on self, bypassing the override *)
+  Ok('obj-super','OBJECT BASE FIELD .A ( Int ) END-OBJECT  '
+                + 'M: BASE .init { v self } v self .A! self ;  '
+                + 'OBJECT SUB EXTENDS BASE FIELD .B ( Int ) END-OBJECT  '
+                + 'M: SUB .init { v self } v self SUPER .init 7 SWAP .B! self ;  '
+                + '5 SUB NEW .A',
+                  '( R -- R Int )');
 
   (* negatives *)
   Bad('obj-nonobj',  '5 .X');                           (* receiver not an object *)
@@ -226,6 +244,15 @@ begin
                 + 'M: POINT .area { self } self .X ;');
   Bad('obj-redef',   'OBJECT POINT FIELD .X ( Int ) END-OBJECT  OBJECT POINT FIELD .Y ( Int ) END-OBJECT');
   Bad('obj-barenew', 'OBJECT POINT FIELD .X ( Int ) END-OBJECT  POINT DUP');
+  (* a method returning a fresh parent (not self) is concrete, never re-typed:
+     an inherited such method still yields the parent, so a child field is rejected *)
+  Bad('obj-self-concrete','OBJECT BASE FIELD .A ( Int ) END-OBJECT  '
+                + 'M: BASE .fresh { self } BASE NEW ;  '
+                + 'OBJECT SUB EXTENDS BASE FIELD .B ( Int ) END-OBJECT  '
+                + 'SUB NEW .fresh .B');
+  Bad('obj-super-noparent','OBJECT BASE FIELD .A ( Int ) END-OBJECT  '
+                + 'M: BASE .foo { self } self SUPER .bar ;');
+  Bad('obj-super-toplevel','SUPER .foo');
 
   (* --- step 7: typed error handling (RECOVER) --- *)
 

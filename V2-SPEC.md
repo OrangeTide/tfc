@@ -800,14 +800,35 @@ Progress:
   object. Selectors consume their receiver and dispatch at compile time on the
   static object type on top of stack; a non-object or unknown receiver is a
   located error. `SEALED TYPE` refuses further `M:`. Single-parent inheritance
-  copies the parent method table into the child, re-typing each receiver, so
-  inherited getters and methods work on a child handle. Decisions taken here,
-  superseding the step-6 prose above: field type as `FIELD .sel ( Type )`,
-  receiver on the stack plus an explicit `{ self }` local rather than a `SELF`
-  word, and `NEW` runs `.init`. Deferred: subtype polymorphism (passing a child
-  where a parent is declared; unification is still by exact identity), a `SUPER`
-  call to a parent's overridden method, and Self-return re-typing on
-  inheritance. Covered by new `tctest` cases, positive and negative, and
+  copies the parent method table into the child, so inherited getters and
+  methods work on a child handle. Decisions taken here, superseding the step-6
+  prose above: field type as `FIELD .sel ( Type )`, receiver on the stack plus
+  an explicit `{ self }` local rather than a `SELF` word, and `NEW` runs
+  `.init`. Deferred: subtype polymorphism (passing a child where a parent is
+  declared; unification is still by exact identity). Covered by new `tctest`
+  cases, positive and negative, and exercised through the gate in
+  `tests/torture2.fth`.
+- **Self-return re-typing and SUPER added.** A real `Self` type (a `tkSelf`
+  term) now stands for the receiver type inside a method body. The receiver and
+  the generated field accessors carry `Self`, and `Self` unifies with the
+  concrete type currently being checked (so `self .X` composes). A method whose
+  body returns the receiver reports `Self` in its output. At a selector call the
+  checker substitutes `Self` with the static receiver type: a concrete receiver
+  fixes it, so an inherited Self-returning method (for example a `.init` pulled
+  down to a child) yields the child type and child-only selectors stay usable on
+  the result. A method that instead builds a fresh object with `TYPE NEW`
+  returns a concrete type, never `Self`, so that result is not re-typed. This
+  removes the old receiver-rebind at inheritance: the parent methods are copied
+  verbatim with `Self` left abstract. `SUPER .sel`, valid only in a method body,
+  calls the parent type's `.sel` on the current receiver, bypassing this type's
+  override. It is statically bound to the parent of the type being defined, not
+  the receiver's dynamic type (the Smalltalk rule; Factor's `call-next-method`
+  is the concatenative analogue), so the receiver stays `Self` and a `Self`
+  return flows on. The engine word `SUPER` is an immediate that resolves the
+  parent implementation at method-compile time and threads a direct call to it.
+  General subtype polymorphism stays deferred; Self-return is the sound
+  covariant subset (it only ever returns the receiver). Covered by new `tctest`
+  cases, positive and negative (including the fresh-object soundness case), and
   exercised through the gate in `tests/torture2.fth`.
 
 Deferred runtime-change candidates (need engine work, not just the checker):
