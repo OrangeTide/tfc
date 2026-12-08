@@ -49,7 +49,7 @@ userlib.inc:
 else
 .PHONY: userlib.inc
 userlib.inc:
-	@sed -e 's/\r$$//' -e "s/'/''/g" -e "s/.*/ProcessLine('&');/" '$(LIB)' > $@
+	@sed -e 's/\r$$//' -e "s/'/''/g" -e "s/.*/BakeLine('&');/" '$(LIB)' > $@
 	@echo "Baked $(LIB) into tfc."
 endif
 
@@ -84,6 +84,11 @@ check: tfc tfc1 tctest
 	@TFC=./tfc1 sh tests/run.sh
 	@TFC=./tfc sh tests/run2.sh
 	@./tctest
+
+# Baked-library path (make tfc LIB=...). Separate from check because it rebuilds
+# tfc; it leaves a vanilla build when done.
+check-bake:
+	@sh tests/bake.sh
 
 install: tfc $(INSTALL_DESKTOP)
 	$(INSTALL) -d $(DESTDIR)$(BINDIR)

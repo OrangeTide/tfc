@@ -511,6 +511,10 @@ var
   V2GateEnabled: Boolean = False;
   V2Accepted: AnsiString = '';
   V2Pending: AnsiString = '';
+  (* The accepted-source context right after boot: the baked library, if any,
+     which loads through the gate so its words are checkable. ResetEngine
+     restores V2Accepted to this, since the baked library is part of the base. *)
+  V2BaseAccepted: AnsiString = '';
 
   (* Branch and loop target cells hold a buffer index while compiling.
      At ; each listed cell is relocated to point into the final code array. *)
@@ -6698,11 +6702,22 @@ begin
   end;
 end;
 
+(* Load one line of the baked library through the type gate, so its definitions
+   enter the checker's accepted context and become callable from v2 source. A
+   baked library must therefore be valid v2: a line the gate rejects stops the
+   boot with an error naming it, rather than defining a word the gate cannot see. *)
+procedure BakeLine(const Line: String);
+begin
+  if RunProtected(Line) <> rrOk then
+    raise Exception.Create('baked library line rejected by the type gate: ' + Line);
+end;
+
 (* A user library baked into the binary at build time. `make LIB=yourlib.fth`
-   amalgamates a Forth source file into userlib.inc as a sequence of ProcessLine
-   calls, compiled here right after the prelude, so a rebundled tfc boots with
-   those words already defined. With no library baked in, userlib.inc is an empty
-   stub and this is a no-op. *)
+   amalgamates a Forth source file into userlib.inc as a sequence of BakeLine
+   calls, run here right after the prelude and through the gate (unlike the
+   prelude, which bypasses it), so a rebundled tfc boots with those words defined
+   and known to the type checker. With no library baked in, userlib.inc is an
+   empty stub and this is a no-op. *)
 procedure LoadUserLib;
 begin
   try
@@ -6766,13 +6781,18 @@ begin
   InitHeap;
   InitTargetDict;
   LoadPrelude;
-  LoadUserLib;
-  (* The prelude and baked library load through ProcessLine above, bypassing the
-     gate (they are trusted and use words outside the typed core). Turn the gate
-     on now so user input is type-checked, and start with an empty context. *)
+  (* The prelude loads through ProcessLine above, bypassing the gate: it is
+     trusted and uses words outside the typed core. Turn the gate on now, before
+     the baked library, so the baked library is type-checked and its words enter
+     the checker's accepted context (V2Accepted), which makes them callable from
+     later v2 source. *)
   V2GateEnabled := True;
   V2Accepted := '';
   V2Pending := '';
+  LoadUserLib;
+  (* The accepted context now holds the baked library; keep it as the base so a
+     ResetEngine returns to it rather than to an empty context. *)
+  V2BaseAccepted := V2Accepted;
   (* Remember the pristine state so ResetEngine can return to it. *)
   BaseForthHead := ForthWordList^.Head;
   BaseHeapPtr := HeapPtr;
@@ -7228,7 +7248,7 @@ begin
      target and object compile flags. Also drop the type gate's context so it
      matches the dictionary being reset to pristine. *)
   ResetAfterError(0);
-  V2Accepted := '';
+  V2Accepted := V2BaseAccepted;   (* keep the baked library; drop user source *)
   V2Pending := '';
   CompilePtr := 0;
   BranchFixupCount := 0;

@@ -863,6 +863,22 @@ Progress:
   clash and needs a constraint solver). Covered by new `tctest` cases, positive
   and negative (narrowing, sibling, no-widen-through, exact branches), and
   exercised through the gate in `tests/torture2.fth`.
+- **Baked libraries load through the gate.** `make tfc LIB=yourlib.fth` bakes a
+  Forth source file, and `LoadUserLib` previously ran it through `ProcessLine`
+  (the ungated prelude path), so its words were defined in the engine but unknown
+  to the checker and thus uncallable from gated v2 source. `LoadUserLib` now runs
+  each baked line through `RunProtected`, so the baked definitions are
+  type-checked and enter the checker's accepted context (`V2Accepted`), which
+  makes them callable and usable in later definitions. `InitEngine` enables the
+  gate after the prelude but before the baked library, and snapshots the
+  post-boot context as `V2BaseAccepted`; `ResetEngine` restores to that, so the
+  baked library is treated as base and survives a reset, like the prelude and the
+  base dictionary. The prelude still bypasses the gate, since it uses constructs
+  outside the typed core. A baked library must therefore be valid v2: a line the
+  gate rejects stops the boot with an error naming it (decision taken: a baked
+  library is gated like any v2 source, not partially admitted). Exercised by
+  `tests/bake.sh` via `make check-bake`, which is separate from `make check`
+  because it rebuilds `tfc`.
 
 Deferred runtime-change candidates (need engine work, not just the checker):
 - **Alias-safe loop index.** tfc's `I`/`J` read a fixed return-stack slot
@@ -874,16 +890,3 @@ Deferred runtime-change candidates (need engine work, not just the checker):
   could be reimplemented to keep the index there and read it by frame, after
   which the checker restriction could be relaxed. This is an engine change to hot
   control-flow paths, so it is kept separate from the type work.
-- **Baked library words are invisible to the gate.** `make tfc LIB=yourlib.fth`
-  bakes a Forth source file and `LoadUserLib` compiles it after the prelude, so
-  its words are defined in the engine. But it loads through `ProcessLine`, the
-  same ungated path as the prelude, so the type checker never infers the words'
-  signatures. A baked word, even a fully typed-core one like `: GREET 42 . ;`, is
-  then rejected as an unknown word when called from gated v2 source. The feature
-  is usable only through the host API (`ExecuteWord`), which does not go through
-  the gate. To make baked words first-class in v2, the baked source should load
-  through the gated path (`CheckProgram` then compile) so its definitions enter
-  the checker's accepted context, while the prelude keeps bypassing the gate
-  because it uses pre-typed-core constructs. This needs a decision on whether a
-  baked library must be fully v2-valid (rejected at boot otherwise) and is a
-  loader and checker change, not an engine change.
