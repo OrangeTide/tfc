@@ -874,3 +874,16 @@ Deferred runtime-change candidates (need engine work, not just the checker):
   could be reimplemented to keep the index there and read it by frame, after
   which the checker restriction could be relaxed. This is an engine change to hot
   control-flow paths, so it is kept separate from the type work.
+- **Baked library words are invisible to the gate.** `make tfc LIB=yourlib.fth`
+  bakes a Forth source file and `LoadUserLib` compiles it after the prelude, so
+  its words are defined in the engine. But it loads through `ProcessLine`, the
+  same ungated path as the prelude, so the type checker never infers the words'
+  signatures. A baked word, even a fully typed-core one like `: GREET 42 . ;`, is
+  then rejected as an unknown word when called from gated v2 source. The feature
+  is usable only through the host API (`ExecuteWord`), which does not go through
+  the gate. To make baked words first-class in v2, the baked source should load
+  through the gated path (`CheckProgram` then compile) so its definitions enter
+  the checker's accepted context, while the prelude keeps bypassing the gate
+  because it uses pre-typed-core constructs. This needs a decision on whether a
+  baked library must be fully v2-valid (rejected at boot otherwise) and is a
+  loader and checker change, not an engine change.

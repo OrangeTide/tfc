@@ -563,14 +563,19 @@ make tfc                   # vanilla tfc
 ```
 
 The library is compiled at startup right after the built-in prelude, so its
-words are defined before any file, `-e` snippet, or REPL input runs. A baked
-library loads through the prelude path, so it is not run through the type gate
-and may use the full engine; the words it defines are then callable from gated
-v2 source. The source stays part of the binary, with no runtime file dependency.
-To return to a vanilla build, run `make clean` (which removes the generated
-include), then `make tfc`. A library line longer than 255 characters is
-truncated, so keep source lines within that; it is the same limit the prelude
-uses.
+words are defined before any file, `-e` snippet, or REPL input runs. The source
+stays part of the binary, with no runtime file dependency. To return to a
+vanilla build, run `make clean` (which removes the generated include), then
+`make tfc`. A library line longer than 255 characters is truncated, so keep
+source lines within that; it is the same limit the prelude uses.
+
+A baked library loads through the prelude path, so it is not run through the type
+gate. That means it may use the full engine, but it also means the type checker
+does not learn its words, so they cannot yet be called from gated v2 source. A
+baked library is therefore useful today for the embedding host API (which calls
+words directly, not through the gate), not for extending the v2 surface. Making
+baked words first-class in v2 source is pending work, tracked in
+[V2-SPEC.md](V2-SPEC.md).
 
 ## Embedding the engine
 
