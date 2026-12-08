@@ -162,6 +162,13 @@ V3 [: VADD ;] WALK VACC 60 = T?
 : SAFE-DIV2 ( Int Int -- Int ) [: OVER 0 = "div by zero" ?ABORT / ;] [: 2DROP -1 ;] RECOVER ;
 10 0 SAFE-DIV2 -1 = T?
 10 2 SAFE-DIV2 5 = T?
+\ RECOVER-WHY hands the error message to the handler. Here the handler keeps the
+\ message as the result in a String VALUE, so the test can check it was passed.
+"none" VALUE LAST-ERR
+: DIV-DIAG ( Int Int -- Int ) [: DUP 0 = "zero divisor" ?ABORT / ;] [: TO LAST-ERR 2DROP -1 ;] RECOVER-WHY ;
+10 2 DIV-DIAG 5 = T?
+10 0 DIV-DIAG -1 = T?
+LAST-ERR "zero divisor" = T?
 
 \ objects: OBJECT/FIELD ( Type )/END-OBJECT, M: receiver-on-stack + { self },
 \ NEW, .init, EXTENDS inheritance

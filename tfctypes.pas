@@ -1764,6 +1764,30 @@ begin
       begin err := 'RECOVER quotation input does not match the stack: ' + UnifyErr; Exit(False); end;
       run^.Outp := peff^.Outp;
     end
+    else if utok = 'RECOVER-WHY' then
+    begin
+      Inc(i);
+      (* ( R (R -- S) (R String -- S) -- S ): like RECOVER, but the handler
+         receives the error message on top of the restored stack, so it can
+         inspect or report the reason. The protected and handler arms share the
+         input R and output S; the handler takes one extra String. The top is
+         the handler, the protected quotation below. *)
+      EnsureTop(run^.Outp, top, rest);
+      qeff := NewEffect(Stk(FreshRow, []), Stk(FreshRow, []));
+      if not UnifyTerm(top, MkQuot(qeff)) then
+      begin err := 'RECOVER-WHY needs a handler quotation: ' + UnifyErr; Exit(False); end;
+      EnsureTop(rest, top2, rest2);
+      peff := NewEffect(Stk(FreshRow, []), Stk(FreshRow, []));
+      if not UnifyTerm(top2, MkQuot(peff)) then
+      begin err := 'RECOVER-WHY needs a protected quotation: ' + UnifyErr; Exit(False); end;
+      if not UnifyStack(qeff^.Inp, PushElem(peff^.Inp, MkBase(btString))) then
+      begin err := 'RECOVER-WHY handler must take the message plus the protected inputs: ' + UnifyErr; Exit(False); end;
+      if not UnifyStack(qeff^.Outp, peff^.Outp) then
+      begin err := 'RECOVER-WHY arms leave different results: ' + UnifyErr; Exit(False); end;
+      if not UnifyStack(rest2, peff^.Inp) then
+      begin err := 'RECOVER-WHY quotation input does not match the stack: ' + UnifyErr; Exit(False); end;
+      run^.Outp := peff^.Outp;
+    end
     else if IsArithOp(utok) or IsCmpOp(utok) then
     begin
       if not ComposeArith(run, utok, err) then Exit(False);

@@ -2124,6 +2124,54 @@ begin
   end;
 end;
 
+(* RECOVER-WHY ( R (R -- S) (R String -- S) -- S ) : like RECOVER, but push the
+   error message onto the restored stack before running the handler, so the
+   handler can inspect or report the reason. The message is the same text an
+   uncaught error would show, whether it came from ABORT, ?ABORT, or a built-in
+   fault. *)
+procedure OpRecoverWhy;
+var
+  vHandler, vProt: TForthValue;
+  protXt, handlerXt: PWord;
+  snap: array of TForthValue;
+  snapDSP, snapRSP, snapLoopSP, i: Integer;
+begin
+  vHandler := PopD;
+  vProt := PopD;
+  if (vHandler.VType <> ftCodeAddr) or (vProt.VType <> ftCodeAddr) then
+  begin
+    FreeValue(vHandler);
+    FreeValue(vProt);
+    raise Exception.Create('RECOVER-WHY requires two quotations');
+  end;
+  handlerXt := PWord(vHandler.CodeAddr);
+  protXt := PWord(vProt.CodeAddr);
+  FreeValue(vHandler);
+  FreeValue(vProt);
+
+  snapDSP := DSP;
+  snapRSP := RSP;
+  snapLoopSP := LoopSP;
+  SetLength(snap, snapDSP);
+  for i := 1 to snapDSP do snap[i - 1] := CloneValue(DStack[i]);
+
+  try
+    RunXtContained(protXt);
+    for i := 0 to snapDSP - 1 do FreeValue(snap[i]);   (* success: snapshot unused *)
+  except
+    on E: Exception do
+    begin
+      while DSP > 0 do begin FreeValue(DStack[DSP]); Dec(DSP); end;
+      while RSP > snapRSP do begin FreeValue(RStack[RSP]); Dec(RSP); end;
+      LoopSP := snapLoopSP;
+      for i := 1 to snapDSP do DStack[i] := snap[i - 1];   (* ownership transfers *)
+      DSP := snapDSP;
+      PushD(MakeString(E.Message));    (* the reason, on top for the handler *)
+      RunXtContained(handlerXt);
+    end;
+  end;
+end;
+
 (* ABORT ( -- ) : raise a catchable error unconditionally. Diverges, so it never
    returns to its caller; the checker types it with an arbitrary output stack.
    A RECOVER guarding the call runs its handler; with no guard it is reported at
@@ -6419,6 +6467,7 @@ begin
   AddWord('CATCH', @OpCatch);
   AddWord('THROW', @OpThrow);
   AddWord('RECOVER', @OpRecover);
+  AddWord('RECOVER-WHY', @OpRecoverWhy);
   AddWord('ABORT', @OpAbort);
   AddWord('?ABORT', @OpQAbort);
   AddWord('TYPE', @OpType);

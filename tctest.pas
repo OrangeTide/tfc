@@ -338,6 +338,16 @@ begin
   Ok('type-print', '"hi" TYPE', '( R -- R )');
   Bad('qabort-flagtype', '5 "x" ?ABORT');    (* flag must be Bool, not Int *)
   Bad('qabort-flagonly', '1 1 = ?ABORT');     (* needs a string message too *)
+
+  (* RECOVER-WHY passes the error message to the handler: the handler takes the
+     protected inputs plus a String, and leaves the same output. *)
+  Ok('recwhy-ok',
+     '10 0 [: DUP 0 = "z" ?ABORT / ;] [: TYPE CR 2DROP -1 ;] RECOVER-WHY',
+     '( R -- R Int )');
+  Bad('recwhy-nomsg',
+      '10 0 [: / ;] [: 2DROP -1 ;] RECOVER-WHY');   (* handler must take the message *)
+  Bad('recwhy-outclash',
+      '10 0 [: / ;] [: 2DROP DROP 1 2 < ;] RECOVER-WHY'); (* arms leave Int vs Bool *)
   Bad('type-nonstr', '5 TYPE');            (* TYPE needs a string *)
 
   (* --- typed-core words (for the engine gate) --- *)

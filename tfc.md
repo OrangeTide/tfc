@@ -404,8 +404,20 @@ retried or defaulted:
 ```
 
 `RECOVER` catches the engine's own errors, such as division by zero or a
-use-after-free, which are otherwise fatal to the phrase. The handler does not
-receive an error value yet.
+use-after-free, which are otherwise fatal to the phrase. Its handler does not
+see why it ran.
+
+`RECOVER-WHY ( R (R -- S) (R String -- S) -- S )` is the same, except it hands
+the handler the error message on top of the restored stack. The message is the
+same text an uncaught error would print, whichever error fired, so the handler
+can report or branch on the reason:
+
+```
+: DIV-DIAG ( Int Int -- Int )
+  [: DUP 0 = "zero divisor" ?ABORT / ;]
+  [: TYPE CR 2DROP -1 ;] RECOVER-WHY ;
+10 0 DIV-DIAG .   \ prints "zero divisor", then -1
+```
 
 `ABORT ( -- )` raises such an error on purpose, so your own code can signal a
 failure that a surrounding `RECOVER` catches. It never returns, so the checker

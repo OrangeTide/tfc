@@ -978,9 +978,8 @@ Progress:
   the fall-through arm, giving a conditional abort with no extra word. This is the
   v2-appropriate way to raise: v1 `THROW`/`CATCH` changed the stack shape by
   success versus failure, which is why they were dropped; `ABORT` diverges and
-  `RECOVER`'s matched arms do the catching. Deferred still: an error value to the
-  handler, which needs `RECOVER` to type its two arms asymmetrically (handler
-  input is rest plus the reason), and a message-carrying `ABORT"`. Covered by
+  `RECOVER`'s matched arms do the catching. An error value to the handler
+  followed as `RECOVER-WHY` (see below). Covered by
   `tctest` cases (`abort-guard`, `abort-else`, `abort-recover`) and a `SAFE-DIV`
   line in `tests/torture2.fth`.
 - **`?ABORT` and `TYPE` added (string output, no parsing words).** Instead of
@@ -997,6 +996,21 @@ Progress:
   precedent for a `WORD"` family. Covered by `tctest` (`qabort-recover`,
   `qabort-guard`, `type-print`, and the `qabort-flagtype`/`qabort-flagonly`
   rejects) and a `SAFE-DIV2` line in `tests/torture2.fth`.
+- **`RECOVER-WHY` added (error value to the handler).** The deferred refinement
+  from the `RECOVER` entry, as a separate word rather than a change to `RECOVER`.
+  `RECOVER-WHY ( R (R -- S) (R String -- S) -- S )` runs the protected quotation,
+  and on a fault restores the stacks, pushes the error message, and runs the
+  handler. The handler takes the protected inputs plus a `String` and leaves the
+  same output. The checker types the two arms asymmetrically: the protected arm
+  is `(R -- S)`, and the handler input is unified with the protected input plus a
+  `String` on top (`PushElem`), the handler output with the protected output.
+  Keeping it a separate word leaves `RECOVER`'s common default-value case clean,
+  matching the `ABORT`/`?ABORT` split; forcing every handler to drop a reason it
+  ignores was the alternative. The message is uniform: whatever an uncaught error
+  would print, from `ABORT`, `?ABORT`, or a built-in fault (`E.Message`). The one
+  deferred piece here is now closed. Covered by `tctest` (`recwhy-ok`, and the
+  `recwhy-nomsg`/`recwhy-outclash` rejects) and a `DIV-DIAG` line in
+  `tests/torture2.fth` that stashes the passed message in a `VALUE`.
 
 ### Incremental re-check of the accepted context (done)
 
