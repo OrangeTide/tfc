@@ -6798,12 +6798,12 @@ begin
   end
   else if TryParseIntInBase(Token, CurrentBase, dVal) then
   begin
-    New(ValPtr);
-    (* Literals outside 32-bit integer range become double-cell integers. *)
+    (* An Int is 32-bit in v2. A literal that does not fit is an error, matching
+       the type gate, rather than silently widening to a double-cell integer. *)
     if (dVal > High(Integer)) or (dVal < Low(Integer)) then
-      ValPtr^ := MakeDouble(dVal)
-    else
-      ValPtr^ := MakeInt(Integer(dVal));
+      raise Exception.Create('integer literal out of 32-bit range: ' + Token);
+    New(ValPtr);
+    ValPtr^ := MakeInt(Integer(dVal));
     if State = 0 then PushD(ValPtr^)
     else
     begin

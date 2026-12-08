@@ -70,6 +70,11 @@ begin
   (* literals and monomorphic arithmetic *)
   Ok('lit',       '5',         '( R -- R Int )');
   Ok('neglit',    '-7',        '( R -- R Int )');
+  (* Int is 32-bit; the boundary values are fine, a wider literal is rejected *)
+  Ok('int-max',   '2147483647', '( R -- R Int )');
+  Ok('int-min',   '-2147483648','( R -- R Int )');
+  Bad('int-over', '9999999999');
+  Bad('int-under','-9999999999');
   Ok('add',       '+',         '( R Int Int -- R Int )');
   Ok('two-add',   '2 3 +',     '( R -- R Int )');
   Ok('dup-mul',   '2 DUP *',   '( R -- R Int )');

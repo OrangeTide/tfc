@@ -1258,6 +1258,15 @@ begin
   Result := NewEffect(Stk(R, []), Stk(R, [MkBase(btInt)]));
 end;
 
+(* An Int is 32-bit. A decimal literal that does not fit is rejected here, so the
+   gate and the engine agree: the engine keeps no wider integer type for v2. *)
+function IntLiteralInRange(const tok: ShortString): Boolean;
+var v: Int64; code: Integer;
+begin
+  Val(tok, v, code);
+  Result := (code = 0) and (v >= Low(Integer)) and (v <= High(Integer));
+end;
+
 (* A real literal has digits with a decimal point or an exponent, e.g. 2.0,
    -3.5, 1e9, .5. A bare integer is handled by IsIntLiteral, not here. *)
 function IsRealLiteral(const tok: ShortString): Boolean;
@@ -1419,7 +1428,12 @@ function SigInstance(const tok, defName: ShortString; defSig: PEffect;
 var sig: PEffect; lt: PTerm; Rp: Integer;
 begin
   err := '';
-  if IsIntLiteral(tok) then begin inst := IntLiteralSig; Exit(True); end;
+  if IsIntLiteral(tok) then
+  begin
+    if not IntLiteralInRange(tok) then
+    begin err := 'integer literal out of 32-bit range: ' + tok; Exit(False); end;
+    inst := IntLiteralSig; Exit(True);
+  end;
   if IsRealLiteral(tok) then begin inst := RealLiteralSig; Exit(True); end;
   if IsStringLiteral(tok) then begin inst := StrLiteralSig; Exit(True); end;
   (* a named local shadows dictionary words; reading it pushes its bound type.

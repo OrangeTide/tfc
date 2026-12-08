@@ -88,7 +88,8 @@ operation is an error; convert explicitly with `>REAL` or `>INT`.
 
 The checker works with four value types:
 
-- `Int`: a signed integer. Literals like `42` and `-7`.
+- `Int`: a signed 32-bit integer. Literals like `42` and `-7`. A literal outside
+  the 32-bit range is a type error, not a silently widened value.
 - `Real`: a double-precision float. Literals with a decimal point, such as `2.5`.
 - `Bool`: a truth value, produced by comparisons. It has no literal; there is no
   `TRUE` or `FALSE` word. At runtime a true flag prints as `-1` and false as `0`.

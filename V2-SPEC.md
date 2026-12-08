@@ -727,9 +727,10 @@ Progress:
   Realized differently from the original plan: untypeable words (`?DUP`, runtime
   `PICK`/`ROLL`, `CATCH`/`THROW`) are not removed from the runtime dictionary;
   instead the strict gate rejects any unit that uses a word outside the typed
-  core, so they are unreachable in v2 source. Deferred runtime-representation
-  refinements: collapsing `ftDouble` and adding a runtime `ftBool` (booleans are
-  type-checked as a distinct type but erased to integer flags at runtime).
+  core, so they are unreachable in v2 source. Runtime-representation refinements:
+  the `ftDouble`/`ftBool` cleanups were researched and mostly closed as not worth
+  the churn (see the design note below); the one real gap, an out-of-range
+  integer literal, is fixed.
   Known limitation at the time: the accepted-source context is re-checked in
   full on each unit (quadratic over a long session). A second one, a
   runtime-error desync between the checker's model and the engine's stack, was
@@ -1464,3 +1465,32 @@ The recipes live in the manual, and a user who wants them baked in can build wit
 context. If a v2 standard library ever grows past a handful of words, a gated
 load-at-boot standard library is the mechanism to add then. For now the family is
 documented, not built in.
+
+### Design note: the ftBool and ftDouble runtime cleanups
+
+The engine still tags values with v1's set: `ftInteger` (32-bit), `ftDouble` (a
+64-bit double-cell integer), `ftReal`, and the rest, and it represents a boolean
+as an integer flag, not a distinct tag. v2's type language has `Int`, `Real`, and
+`Bool` and no 64-bit integer, so two tidies were on the deferred list: remove
+`ftDouble`, and add a runtime `ftBool`. Both were researched and mostly closed as
+not worth the churn.
+
+The reason is that the gate makes the runtime representation invisible to a
+correct v2 program. The checker enforces the `Int`/`Real`/`Bool` distinctions
+before anything runs, so a bool conflated with an integer, or a stray wide
+integer, cannot arise from source the gate accepted. Removing `ftDouble` would
+touch its forty-odd sites across arithmetic, promotion, printing, comparison, the
+image format, and the metacompiler, and adding `ftBool` would touch every
+comparison, branch, print, and the image format, all for no observable change (the
+manual already fixes `.` on a flag as `-1` or `0`). A real `ftBool` would let the
+embedding API's `TfcTopKind` report a bool, which is the only concrete gain, and a
+small one.
+
+The one case that was genuinely wrong is fixed. An integer literal outside the
+32-bit range parsed to an `ftDouble` at run time while the gate typed it as `Int`,
+so a later op reading the cell as a 32-bit `Int` got the wrong value. Both the
+checker (`IntLiteralInRange`) and the engine's number reader now reject an
+out-of-range integer literal, so `Int` is 32-bit consistently and no v2 source
+produces an `ftDouble`. The `ftDouble` tag stays in the engine, now unreachable
+from v2 source, rather than being surgically removed. Covered by `tctest`
+`int-max`/`int-min` (boundaries accepted) and `int-over`/`int-under` (rejected).
