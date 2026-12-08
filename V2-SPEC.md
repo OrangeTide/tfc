@@ -1205,9 +1205,11 @@ Recommended framework, staged so each stage stands alone:
   now supported (see the progress entry above), so a higher-order helper that
   forwards to `VEC-EACH` can be written and annotated in Forth; `VEC-EACH` itself
   stays a primitive because its own body would keep the quotation on the stack
-  across `EXECUTE`. Deferred: typed globals (a vector cannot yet be stored in a
-  `VARIABLE`, which is `(Addr Int)`, nor captured by an undetermined `CONSTANT`);
-  and a `VEC-MAP` that builds a new vector of a second element type.
+  across `EXECUTE`. Deferred: a `VEC-MAP` that builds a new vector of a second
+  element type. (Typed globals turned out to be mostly a non-item: `VALUE`/`TO`
+  already holds a determined container or any other determined type, so the only
+  uncovered case is an addressable typed cell, which the typed-globals design
+  note below recommends against building for now.)
 - Stage 2, optional: user-declarable parametric type constructors (generic
   objects, for example `OBJECT (Pair a b) ...`), if first-class user-defined
   generic containers are wanted beyond the built-in `Vector`. This is the largest
@@ -1219,3 +1221,89 @@ words and (through `Addr a`) for one type constructor. The minimum that unlocks
 real containers is Stage 0 plus Stage 1: compound-type syntax and one erased
 value-cell `Vector a`. Subtyping and templates are both the wrong direction for
 this.
+
+### Design note: typed globals and mutable references
+
+"Typed globals" sounds like a missing feature, but most of it already works. The
+question this note settles is what, if anything, is left to build, and how the
+other languages that faced the same choice handled it.
+
+What tfc has now:
+
+- `VALUE`/`TO` is a typed mutable global for any determined type. The runtime
+  keeps a full tagged `TForthValue` in the word's cell (`OpStoreToValue` frees
+  the old and stores the new), so a `VALUE` holds an `Int`, a `String`, an
+  object, or a `Vector` with no special case. `VEC-NEW 5 OVER VEC-PUSH VALUE V`
+  then `7 V VEC-PUSH` and `V VEC-LEN` all work today, and `TO` reassigns.
+- `CONSTANT` is the immutable version, same storage.
+- `VARIABLE`, `BUFFER:`, and `CREATE` give a byte-heap cell typed `(Addr Int)`.
+  The address is a first-class value, so it supports `+!`, `CELLS`, `CELL+`,
+  byte-granular `+`/`-`, `FILL`, and `MOVE`. The store and fetch are raw: `!`
+  writes four bytes from `IntVal` and `@` reads four bytes as an `Int`,
+  regardless of the checker's polymorphic `( (Addr a) -- a )`. That stays sound
+  only because `VARIABLE` is the sole address producer and it is pinned to
+  `(Addr Int)`.
+- `Vector` and object handles are already references. The handle is an index into
+  a side store, so putting a vector in a `VALUE` and mutating it through
+  `VEC-PUSH`/`VEC-SET` shares one container across words without any address.
+
+So the only piece not covered is an addressable cell typed `(Addr T)` for a `T`
+other than `Int`: a place whose address you can take and hand to another word
+that writes through it.
+
+Concrete use cases, and whether they already work:
+
+1. Global `Int` counter or accumulator. Works: `VARIABLE` plus `+!`, or `VALUE`.
+2. Global growable collection mutated across words. Works through a `VALUE`
+   holding the handle; the handle is the shared reference.
+3. Global current-thing of `String` or an object, reassignable. Works: `VALUE`
+   plus `TO`.
+4. Out-parameter: pass "a cell to fill" to a word, generic over `T`, for example
+   `PARSE-INT ( String (Addr Int) -- Bool )` generalized to any result type. Not
+   covered for `T` other than `Int`. But a stack language returns results on the
+   stack, so the out-parameter is a C habit the stack already replaces.
+5. A collection of mutable cells, `Vector (Ref T)`. Not covered. Served instead
+   by a vector of vectors or a vector of objects. Niche.
+
+The audit says the demand for a typed addressable cell is weak: the first three
+cases, which are the common ones, are already served, and the two that are not
+are either un-idiomatic for a stack language or rare.
+
+How other languages drew the line:
+
+- ANS Forth keeps memory untyped and sizes cells by word: `VARIABLE`,
+  `FVARIABLE`, `2VARIABLE`, with `@`/`!` oblivious to what a cell holds. Simple
+  and predictable, and it is exactly the source of the "fetched a float cell as
+  an int" class of bug. tfc already left this world by typing the stack.
+- C gives typed pointers with arithmetic scaled by `sizeof`. One uniform, sharp
+  tool, and the whole memory-safety bug category comes with it. Overloading
+  tfc's byte-heap `@`/`!` to be typed and letting typed cells share the address
+  space with byte arithmetic walks straight back into this. A byte offset could
+  land in the middle of a `String` cell and read it as an `Int`.
+- ML (`'a ref` with `!` and `:=`), Go (`*T` from `new`, no arithmetic), and
+  Factor (boxed reference objects) all land in the same place: one parametric
+  reference type, heap-allocated, with no raw arithmetic, kept separate from any
+  unsafe memory story. OCaml refuses pointer arithmetic in the safe subset on
+  purpose. Rust is explicit about the split: `&mut T`/`Box<T>` are safe and
+  typed, `*mut T` and arithmetic are `unsafe`. The reference and the raw pointer
+  are different tools with different names.
+
+The lesson is consistent. A safe language that wants a mutable typed cell adds a
+parametric boxed reference, and does not teach its raw memory operators to be
+typed. For tfc that means a `Ref a`: a first-class handle into a `RefStore`, the
+same shape as `Vector a` and object handles, carrying a full tagged value.
+Operations would be a constructor (`REF` or `BOX`), a fetch, and a store, with no
+byte arithmetic, so it never touches the `(Addr Int)` heap. The element is erased
+to a value cell at run time, like `Vector`, and the checker treats `Ref a` as
+invariant, like `Addr a`. The byte heap stays `Int`-only and unsafe-by-nature,
+which matches where scaled pointer arithmetic was already deferred to.
+
+Recommendation: do not build the addressable typed cell yet, and never build it
+by overloading the byte-heap `@`/`!` (the C trap). Record that typed globals are
+delivered by `VALUE` plus the handle nature of containers and objects, and that
+the byte `VARIABLE` stays `(Addr Int)` by design. Keep the `Ref a` design on the
+shelf behind a concrete trigger: a real need for a shared mutable cell passed by
+reference, or a collection of such cells, that a `VALUE` or an object field
+cannot already express. The `Ref a` work is small when it comes (a new handle
+store plus three words and one invariant type constructor), and the object model
+plus `VALUE` is likely to absorb the need before then.
