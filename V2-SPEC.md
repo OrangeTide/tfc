@@ -1086,3 +1086,86 @@ Recommendation.
 - Optional, only if a need appears: join `IF` arms to a common ancestor. This is a
   lattice least-upper-bound, not constraint solving, so it is cheap, but nothing
   in the current programs needs it.
+
+### Design note: a framework for container types
+
+The question: for arrays, stacks, queues, lists, maps and the like, do we need
+generics or subtyping, or do the current pieces cover most of it? Short answer:
+we need a small amount of parametric generics (ML style, not C++ templates), we
+do not need subtyping, and what we have today covers only flat `Int` buffers, not
+containers in general.
+
+What tfc can represent today. There are two memory worlds, and neither gives a
+general container:
+- The raw byte heap (`VARIABLE`, `BUFFER:`, `CREATE`/`,`/`ALLOT`, `@` `!` `C@`
+  `C!` `F@` `F!`, byte-granular address arithmetic). The checker has a parametric
+  `Addr a` term and parametric `@ ( (Addr a) -- a )` / `! ( a (Addr a) -- )`, so
+  in principle this is a typed pointer to any element type. In practice it is
+  `Int`-only: every defining word yields `(Addr Int)`, the runtime `@`/`!` move a
+  fixed four-byte integer (`F@`/`F!` a real, `C@`/`C!` a byte), and the raw heap
+  cannot hold a managed value at all, because a string is a pointer and an object
+  is a store handle. So the raw heap is for scalars, and the gate sees only `Int`.
+- The object store (`ObjStore`) is an array of value cells that holds any
+  `TForthValue`, typed per field by the nominal object type. So a field may be
+  `Int`, `Real`, `Bool`, `String`, or an object type, and managed values are
+  stored safely here. But objects are fixed-shape records with monomorphic
+  fields: there is no indexed or variable-length access, and no field of a type
+  parameter.
+Two gaps follow. There is no way to write a compound type in a signature: the
+annotation grammar accepts only a base type or a one-token type variable, so even
+`(Addr a)` or `(Addr Int)` cannot be named, which is why a polymorphic accessor
+over the raw heap cannot be annotated and inference alone picks `Int` arithmetic
+for `+` and then fails at `@`. And there is no container type that is parametric
+over its element type.
+
+Why not subtyping. A subtyping route means a top `Object` type, heterogeneous
+containers of `Object`, and a checked downcast on retrieval. That is the
+pre-generics Java design: it throws away the static element type and needs a
+downcast mechanism tfc does not have (its subtyping is input-only, no downcast).
+It is the wrong tool for homogeneous collections, which is what almost all
+container use is.
+
+Why not C++ templates. Templates monomorphize: a separate `vector<Int>` and
+`vector<String>` are generated per element type. tfc already reuses code at the
+word level through let-polymorphism, and its runtime is uniform, so there is
+nothing to monomorphize. Template-style per-type generation would be bloat with
+no benefit.
+
+What fits: erasure-style parametric generics. tfc's runtime already stores
+uniform value cells (`TForthValue`, as in `ObjStore`), which is exactly the
+erasure substrate that makes parametric generics cheap: a container holds cells,
+and the element type is a checker-only parameter, erased at run time. This is the
+Java/ML model, and it is the choice the comparable statically typed concatenative
+language, Kitten, made (generic functions over type parameters, plus algebraic
+data types; no subtyping). The checker already has the kernel: `Addr a` is a
+one-parameter type constructor threaded by unification, so adding more parametric
+constructors is within the existing unification engine, not a move to constraint
+solving.
+
+Recommended framework, staged so each stage stands alone:
+- Stage 0, compound-type annotation syntax. Let a signature name a compound type:
+  at least `(Addr a)`, and the same grammar extends to quotation types and later
+  to applied constructors like `(Vector a)`. This is a prerequisite for every
+  later stage and already pays off by letting existing raw-heap accessors be
+  annotated. Small, checker-only.
+- Stage 1, one built-in generic container: a value-cell vector `(Vector a)`,
+  backed by a growable `TForthValue` store (the `ObjStore` machinery generalized
+  from fixed records to a resizable buffer). Primitives, typed parametrically:
+  `VEC-NEW ( -- (Vector a) )`, `VEC-PUSH ( a (Vector a) -- )`,
+  `VEC-AT ( (Vector a) Int -- a )`, `VEC-SET ( a (Vector a) Int -- )`,
+  `VEC-LEN ( (Vector a) -- Int )`. `a` is erased to a cell at run time, so one
+  implementation serves every element type, including strings and objects. This
+  is the 80/20: stack, queue, list, set, and (with a key/value pair) a simple map
+  all build on `Vector` in the prelude, so a single parametric constructor plus
+  the object model already covers most container types.
+- Stage 2, optional: user-declarable parametric type constructors (generic
+  objects, for example `OBJECT (Pair a b) ...`), if first-class user-defined
+  generic containers are wanted beyond the built-in `Vector`. This is the largest
+  step and only worth it once a concrete need appears; the checker change is still
+  unification over applied constructors, never subtyping.
+
+Net: keep going with parametric polymorphism, which the checker already does for
+words and (through `Addr a`) for one type constructor. The minimum that unlocks
+real containers is Stage 0 plus Stage 1: compound-type syntax and one erased
+value-cell `Vector a`. Subtyping and templates are both the wrong direction for
+this.
