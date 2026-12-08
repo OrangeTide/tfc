@@ -103,6 +103,13 @@ var
      concrete receivers, compose against `self`), and SUPER reads its parent. *)
   CurSelfType: Integer = -1;
 
+  (* Set only while matching a word's declared input against the running stack
+     (in ComposeEffect), so a child object is accepted where a parent is
+     expected. It is off everywhere else, so branch, loop, and annotation
+     agreement stay exact, and it is cleared when recursing into a quotation or
+     Addr element, which keep those invariant. *)
+  SubtypeInputs: Boolean = False;
+
 procedure ResetTypes;
 var i: Integer;
 begin
@@ -287,6 +294,19 @@ end;
 var
   UnifyErr: AnsiString;
 
+(* Is type c the same as p or a descendant of it? Walks the single-parent chain,
+   which the type table already records. Used to accept a child object where a
+   parent is expected, at word-input positions only (see SubtypeInputs). *)
+function IsSubtype(c, p: Integer): Boolean;
+begin
+  while c >= 0 do
+  begin
+    if c = p then Exit(True);
+    c := TypeTable[c].Parent;
+  end;
+  Result := False;
+end;
+
 function TermStr(t: PTerm): AnsiString; forward;
 
 function UnifyTerm(a, b: PTerm): Boolean; forward;
@@ -295,6 +315,27 @@ function UnifyStack(const a, b: TStackType): Boolean; forward;
 function UnifyEffect(a, b: PEffect): Boolean;
 begin
   Result := UnifyStack(a^.Inp, b^.Inp) and UnifyStack(a^.Outp, b^.Outp);
+end;
+
+(* Match two effects (a quotation's) or two Addr elements with object subtyping
+   turned off, so they stay invariant: a quotation argument and a reference cell
+   must match exactly, never by widening. *)
+function UnifyEffectInvariant(a, b: PEffect): Boolean;
+var saved: Boolean;
+begin
+  saved := SubtypeInputs;
+  SubtypeInputs := False;
+  Result := UnifyEffect(a, b);
+  SubtypeInputs := saved;
+end;
+
+function UnifyTermInvariant(a, b: PTerm): Boolean;
+var saved: Boolean;
+begin
+  saved := SubtypeInputs;
+  SubtypeInputs := False;
+  Result := UnifyTerm(a, b);
+  SubtypeInputs := saved;
 end;
 
 function BindElem(v: Integer; t: PTerm): Boolean;
@@ -323,12 +364,15 @@ begin
     Exit(False);
   end;
   if (a^.Kind = tkQuot) and (b^.Kind = tkQuot) then
-    Exit(UnifyEffect(a^.QEff, b^.QEff));
+    Exit(UnifyEffectInvariant(a^.QEff, b^.QEff));
   if (a^.Kind = tkObj) and (b^.Kind = tkObj) then
   begin
-    (* Nominal, by exact identity. A child used where a parent is declared
-       (subtype polymorphism) is a deferred refinement, not handled here. *)
+    (* Nominal. Exact by default; at a word-input position (SubtypeInputs) a
+       provided child (a) is accepted where a parent (b) is expected. The result
+       of the match carries the declared parent type, since composition takes the
+       word's own output, so a child is never silently narrowed. *)
     if a^.ObjId = b^.ObjId then Exit(True);
+    if SubtypeInputs and IsSubtype(a^.ObjId, b^.ObjId) then Exit(True);
     UnifyErr := 'cannot unify ' + TermStr(a) + ' with ' + TermStr(b);
     Exit(False);
   end;
@@ -340,7 +384,7 @@ begin
   if (a^.Kind = tkSelf) and (b^.Kind = tkObj) and (b^.ObjId = CurSelfType) then Exit(True);
   if (b^.Kind = tkSelf) and (a^.Kind = tkObj) and (a^.ObjId = CurSelfType) then Exit(True);
   if (a^.Kind = tkAddr) and (b^.Kind = tkAddr) then
-    Exit(UnifyTerm(a^.Elem, b^.Elem));  (* Addr a ~ Addr b iff a ~ b *)
+    Exit(UnifyTermInvariant(a^.Elem, b^.Elem));  (* Addr a ~ Addr b iff a ~ b, exactly *)
   UnifyErr := 'cannot unify ' + TermStr(a) + ' with ' + TermStr(b);
   Result := False;
 end;
@@ -1112,9 +1156,18 @@ end;
 (* Compose an effect e onto the running effect by unifying the running output
    with e's input and advancing. *)
 function ComposeEffect(run, e: PEffect; out err: AnsiString): Boolean;
+var ok, saved: Boolean;
 begin
   err := '';
-  if not UnifyStack(run^.Outp, e^.Inp) then begin err := UnifyErr; Exit(False); end;
+  (* The running stack (run^.Outp) is the provided side and the word's declared
+     input (e^.Inp) the expected side, so a child on the stack may widen to a
+     parent input. Composition then takes the word's own output, so the result
+     carries the declared type (the child is not narrowed through). *)
+  saved := SubtypeInputs;
+  SubtypeInputs := True;
+  ok := UnifyStack(run^.Outp, e^.Inp);
+  SubtypeInputs := saved;
+  if not ok then begin err := UnifyErr; Exit(False); end;
   run^.Outp := e^.Outp;
   Result := True;
 end;

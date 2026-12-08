@@ -532,6 +532,26 @@ M: SUB .init { v self } v self SUPER .init 7 SWAP .B! self ;
 A type is open by default, so methods may be attached at any time. `SEALED TYPE`
 closes it, after which `M:` on that type is rejected.
 
+### Subtyping
+
+A child object is accepted where a parent type is expected, so a word written
+against a parent works on any descendant:
+
+```
+OBJECT SHAPE FIELD .NAME ( Int ) END-OBJECT
+OBJECT BOX EXTENDS SHAPE FIELD .W ( Int ) END-OBJECT
+: NAME-OF ( SHAPE -- Int ) .NAME ;
+BOX NEW NAME-OF .      \ a BOX is accepted where a SHAPE is expected
+```
+
+Subtyping applies only when a value is consumed as a word input, and only one
+direction: a parent is never accepted where a child is required, and a sibling
+type is never accepted. Widening fixes the value at the declared parent type, so
+the result of such a word is typed as the parent, and a child-only selector on
+that result is rejected. The two arms of an `IF` must still have the same type;
+there is no common-ancestor join yet. Subtyping through a type variable or a
+quotation argument is not supported in this cut.
+
 ## Bundling a custom tfc
 
 To ship a tfc that boots with your own library of words, bake a Forth source
@@ -651,8 +671,9 @@ questions still open in [V2-SPEC.md](V2-SPEC.md):
   byte-heap `HERE`/`FILL`/`MOVE`.
 - Raw-memory records (`STRUCT`), vocabularies, the block editor, file loading
   (`INCLUDE`), and the cross-compiling metacompiler.
-- Subtype polymorphism for objects: a child is not yet accepted where a parent
-  type is declared.
+- Object subtyping through a type variable or a quotation argument, and a
+  common-ancestor join for `IF` arms; the direct input case is supported (see
+  Subtyping).
 
 ## Testing
 

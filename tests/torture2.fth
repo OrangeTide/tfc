@@ -143,5 +143,12 @@ M: BASE .val { self } self .A 1 + ;
 M: SUB .val { self } self SUPER .val 100 + ;
 SUB NEW 10 OVER .A! DUP .val 111 = T? DROP
 
+\ subtype polymorphism: a child is accepted where a parent input is expected,
+\ and the runtime reads the inherited field correctly
+OBJECT SHAPE FIELD .NM ( Int ) END-OBJECT
+OBJECT BOXX EXTENDS SHAPE FIELD .WD ( Int ) END-OBJECT
+: NAME-OF ( SHAPE -- Int ) .NM ;
+BOXX NEW 8 OVER .NM! NAME-OF 8 = T?
+
 CR
 "V2-SMOKE-DONE" . CR

@@ -254,6 +254,37 @@ begin
                 + 'M: BASE .foo { self } self SUPER .bar ;');
   Bad('obj-super-toplevel','SUPER .foo');
 
+  (* --- object subtype polymorphism: a child is accepted where a parent input
+     is expected (input-only, concrete object types; widening fixes the result
+     at the declared parent type) --- *)
+  Ok('sub-arg',     'OBJECT SHAPE FIELD .N ( Int ) END-OBJECT  '
+                + 'OBJECT BOX EXTENDS SHAPE FIELD .W ( Int ) END-OBJECT  '
+                + ': NAME-OF ( SHAPE -- Int ) .N ;  BOX NEW NAME-OF',
+                  '( R -- R Int )');
+  Ok('sub-grandchild','OBJECT SHAPE FIELD .N ( Int ) END-OBJECT  '
+                + 'OBJECT BOX EXTENDS SHAPE FIELD .W ( Int ) END-OBJECT  '
+                + 'OBJECT CUBE EXTENDS BOX FIELD .D ( Int ) END-OBJECT  '
+                + ': NAME-OF ( SHAPE -- Int ) .N ;  CUBE NEW NAME-OF',
+                  '( R -- R Int )');
+  (* parent where a child is required: narrowing, rejected *)
+  Bad('sub-narrow', 'OBJECT SHAPE FIELD .N ( Int ) END-OBJECT  '
+                + 'OBJECT BOX EXTENDS SHAPE FIELD .W ( Int ) END-OBJECT  '
+                + ': WIDTH-OF ( BOX -- Int ) .W ;  SHAPE NEW WIDTH-OF');
+  (* a sibling is not a subtype *)
+  Bad('sub-sibling','OBJECT SHAPE FIELD .N ( Int ) END-OBJECT  '
+                + 'OBJECT BOX EXTENDS SHAPE FIELD .W ( Int ) END-OBJECT  '
+                + 'OBJECT BALL EXTENDS SHAPE FIELD .R ( Int ) END-OBJECT  '
+                + ': WIDTH-OF ( BOX -- Int ) .W ;  BALL NEW WIDTH-OF');
+  (* widening fixes the result at the parent type, so a child field on the
+     result is rejected (no narrowing through) *)
+  Bad('sub-nowiden','OBJECT SHAPE FIELD .N ( Int ) END-OBJECT  '
+                + 'OBJECT BOX EXTENDS SHAPE FIELD .W ( Int ) END-OBJECT  '
+                + ': ID ( SHAPE -- SHAPE ) ;  BOX NEW ID .W');
+  (* IF arms stay exact: no least-upper-bound join in this cut *)
+  Bad('sub-branch', 'OBJECT SHAPE FIELD .N ( Int ) END-OBJECT  '
+                + 'OBJECT BOX EXTENDS SHAPE FIELD .W ( Int ) END-OBJECT  '
+                + ': PICK1 ( Bool -- SHAPE ) IF BOX NEW ELSE SHAPE NEW THEN ;');
+
   (* --- step 7: typed error handling (RECOVER) --- *)
 
   (* protected and handler share one effect; both leave an Int *)

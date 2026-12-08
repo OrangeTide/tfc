@@ -845,6 +845,24 @@ Progress:
   error, and the handler receives no error value yet (the `( ... (R Int -- S) )`
   variant stays deferred). The checker rules and the accept-side `tctest` cases
   are restored, and both are exercised end to end in `tests/torture2.fth`.
+- **Object subtyping (input-only cut) added.** A child object is now accepted
+  where a parent type is expected, superseding the exact-identity note in the
+  object entries above. `IsSubtype(c, p)` walks the single-parent chain. The
+  relaxation is applied in one place and one direction: `ComposeEffect` sets a
+  flag while matching a word's declared input against the running stack, and the
+  `tkObj`/`tkObj` case then accepts a provided child where a parent is expected.
+  Everywhere else stays exact, because the symmetric agreement checks (IF arms,
+  loop neutrality, annotation body-vs-declared, `RECOVER` arms) do not go through
+  `ComposeEffect`, and the flag is cleared when matching a quotation effect or an
+  `Addr` element, which stay invariant. Soundness rests on input-only widening:
+  composition takes the word's own output, so a widened value is never narrowed
+  through, and a child-only selector on such a result is rejected. Decisions, per
+  review: widening fixes the value at the declared parent type; `IF` arms stay
+  exact (no common-ancestor join); subtyping through a type variable or a
+  quotation argument stays deferred (it reintroduces the symmetric-unification
+  clash and needs a constraint solver). Covered by new `tctest` cases, positive
+  and negative (narrowing, sibling, no-widen-through, exact branches), and
+  exercised through the gate in `tests/torture2.fth`.
 
 Deferred runtime-change candidates (need engine work, not just the checker):
 - **Alias-safe loop index.** tfc's `I`/`J` read a fixed return-stack slot
