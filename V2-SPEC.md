@@ -160,6 +160,10 @@ pointer arithmetic (see Typed addresses and pointer arithmetic); `*`, `/`, and
 
 ## Typed addresses and pointer arithmetic
 
+Note: the scaled arithmetic described below was not adopted. The implementation
+keeps addresses byte-granular, and the memory-and-address design note in the
+Status section records why. The rest of this section is the original design.
+
 `Addr a` is parametric over its element type, so the size of one element is known
 at compile time. `+` and `-` are overloaded on addresses to step by whole
 elements, with the step size folded into the emitted code. This gives C-style
@@ -740,9 +744,11 @@ Progress:
   the `VALUE`'s type. Address arithmetic is byte-granular to match the runtime:
   an address plus or minus an `Int` is an address, and one address minus another
   (of the same element type) is an `Int`. The spec's scaled, element-sized
-  pointer arithmetic (folding `* sizeof a` into the code) stays deferred, because
-  it needs code generation the v1-forked runtime does not do. Covered by new
-  `tctest` cases and exercised through the gate in `tests/torture2.fth`.
+  pointer arithmetic (folding `* sizeof a` into the code) is not adopted: it needs
+  the checker to drive code generation, which the pure-checker gate does not do,
+  and `n CELLS +` already expresses a cell step. See the memory-and-address design
+  note. Covered by new `tctest` cases and exercised through the gate in
+  `tests/torture2.fth`.
 - **CREATE/DOES> and data-space commas added.** `CREATE <name>` registers a word
   of type `( -- (Addr Int) )`; `,` `C,` `ALLOT` are `( Int -- )`. A colon body
   that uses `CREATE` is a defining word: the composer splits it at `DOES>`, types
@@ -756,8 +762,10 @@ Progress:
   ALLOT DOES> SWAP CELLS + ;  5 ARR SCORES` gives `SCORES ( Int -- (Addr Int) )`.
   A defining word with no `DOES>` gives the created word `CREATE`'s own
   `( -- (Addr Int) )`. The data element type is `Int` (one cell); tracking the
-  actual stored type through `,` is a deferred refinement. Covered by new
-  `tctest` cases and exercised through the gate in `tests/torture2.fth`.
+  actual stored type through `,` is not adopted, since the byte heap is `Int`-only
+  and typed or managed data belongs in a `Vector` or an object. See the
+  memory-and-address design note. Covered by new `tctest` cases and exercised
+  through the gate in `tests/torture2.fth`.
 - **Typed return stack (`>R`/`R>`/`R@`) added.** A compile-time return-stack
   model carries the types stashed by `>R`, so `R>` and `R@` restore the exact
   type (for example a `String` round-trips through `>R R>`). Following the
@@ -1352,3 +1360,53 @@ reference, or a collection of such cells, that a `VALUE` or an object field
 cannot already express. The `Ref a` work is small when it comes (a new handle
 store plus three words and one invariant type constructor), and the object model
 plus `VALUE` is likely to absorb the need before then.
+
+### Design note: the memory and address refinements
+
+Two address refinements sit in the deferred list: scaled pointer arithmetic
+(folding `* sizeof a` so `p 3 +` steps by whole elements), and tracking the
+stored type through `,` so a `CREATE`d area holds something other than `Int`
+cells. Both turn out to be blocked by the same wall as typed globals, and both
+are already covered by other features, so neither is worth building.
+
+What the checker and runtime actually hold:
+
+- An address is `Addr a` at check time, parametric in its element. At run time it
+  is a bare byte offset (`ftDataAddr` is one `Integer`), carrying no element type
+  and no stride. The element type exists only in the checker's `tkAddr`.
+- `+` and `-` on addresses are byte arithmetic in the engine (`DataAddr +
+  IntVal`), so stepping a cell uses an explicit `CELLS`: `p 3 CELLS +`.
+- The byte heap stores raw `Int` cells. `,` appends one `Int`; `@`/`!` read and
+  write four bytes. A managed value (a `String`, a handle) cannot live in a heap
+  cell soundly, the same limit the typed-globals note describes.
+
+Scaled pointer arithmetic needs the stride at the `+`. Only the checker knows the
+element type, and the runtime address has no type, so the scale has to come from
+the checker. But the v2 gate is a pure checker: it accepts or rejects a unit and
+then lets the engine compile the same source. It does not rewrite tokens or emit
+code. Making `p 3 +` scale would require one of two things, both large and both
+against the grain:
+
+1. Turn the gate into a transformer that rewrites address `+` into `sizeof a *
+   +`. That couples the checker to code generation and desyncs it from the engine,
+   which would no longer compile the source the user wrote.
+2. Give the runtime element-typed addresses (a pointer that carries its stride),
+   a representation change to a structure the v1 fork shares and keeps byte-flat.
+
+The payoff does not justify either. `n CELLS +` already expresses the step, it is
+explicit, and tfc elsewhere keeps raw memory explicit on purpose (the same stance
+the typed-globals note takes). C-style implicit scaling buys a little sugar and
+hides a stride, which is a footgun, not a safety gain.
+
+Tracking the stored type through `,` hits the Int-only heap directly. A typed
+area would have to store managed values in heap cells, which is unsound, or move
+them to a side store, which is what `Vector` and the object store already do. The
+real use cases are covered: a homogeneous run of managed values is a `Vector a`,
+and a heterogeneous typed record is an `OBJECT`. `CREATE` with `,` stays the
+raw-`Int`-memory tool it is, and anything richer belongs in `Vector` or an object.
+
+Recommendation: close both refinements rather than carry them as pending. Keep
+addresses byte-granular and explicit, keep the byte heap `Int`-only, and point
+typed or managed data at `Vector` and objects. Reopen scaled arithmetic only if
+the runtime ever gains typed addresses for another reason, since that is the one
+change that would make it cheap rather than architectural.
