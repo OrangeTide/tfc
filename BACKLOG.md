@@ -100,6 +100,9 @@ covered by torture tests. See `tfc.md` for usage.
 - Introspection for interactive development: `WORDS` (optional name-prefix
   filter), `SEE` (decompile a colon word, describe other kinds), and `DUMP`.
   All three pass the v2 type gate as stack-neutral words.
+- `PICK`/`ROLL` with a compile-time-constant (literal) index in the v2 typed
+  core: the checker reads the depth from the literal and gives an exact effect.
+  The runtime-index form stays dynamic-only (v1).
 
 ## Shipped: command-line handling
 

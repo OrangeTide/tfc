@@ -67,6 +67,19 @@ begin
   Ok('rot-rot-rot','ROT ROT ROT','( R a b c -- R a b c )');
   Ok('drop-drop', 'DROP DROP', '( R a b -- R )');
 
+  (* compile-time-constant PICK and ROLL: the index is a literal, so the depth
+     is known and the effect is exact (0 PICK is DUP, 1 PICK is OVER; 1 ROLL is
+     SWAP, 2 ROLL is ROT). A non-literal index is not in the typed core. *)
+  Ok('pick0',     '0 PICK',    '( R a -- R a a )');
+  Ok('pick1',     '1 PICK',    '( R a b -- R a b a )');
+  Ok('pick2',     '2 PICK',    '( R a b c -- R a b c a )');
+  Ok('roll0',     '0 ROLL',    '( R a -- R a )');
+  Ok('roll1',     '1 ROLL',    '( R a b -- R b a )');
+  Ok('roll2',     '2 ROLL',    '( R a b c -- R b c a )');
+  Bad('pick-nolit',  'PICK');            (* no index literal before it *)
+  Bad('pick-dynidx', 'DUP PICK');        (* runtime index is not in the core *)
+  Bad('roll-realidx','1.5 ROLL');        (* index must be an integer literal *)
+
   (* literals and monomorphic arithmetic *)
   Ok('lit',       '5',         '( R -- R Int )');
   Ok('neglit',    '-7',        '( R -- R Int )');

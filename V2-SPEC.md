@@ -1065,6 +1065,19 @@ Progress:
   is reachable only through the host API and baked libraries. The introspection
   words `WORDS`, `SEE`, and `DUMP` are typed and reachable now; only the
   xt-producing path is pending.
+- **Compile-time-constant `PICK` and `ROLL` added to the typed core.** The index
+  must be an integer literal written immediately before the word, so the checker
+  reads the depth from the token stream and gives an exact effect (`0 PICK` is
+  `DUP`, `1 PICK` is `OVER`; `1 ROLL` is `SWAP`, `2 ROLL` is `ROT`). The engine's
+  existing `OpPick`/`OpRoll` pop the index at runtime, which is correct for a
+  literal, so only the checker changed. A non-literal (runtime) index is rejected
+  and stays out of the typed core.
+- **The target metacompiler was removed from the v2 engine.** `T:`, `RUN-TARGET`,
+  the `TOP_*` target VM, the target dictionary and image, the `TCStack` depth
+  checker, and the `IsTargetMacro` word flag are gone from `tfcengine.pas` (about
+  1000 lines). It was an integer-only cross-compiler unconnected to the host type
+  system with no remaining use case. It stays in the frozen v1 (`tfcengine1.pas`)
+  and in git history. See the Metacompiler section.
 
 ### Incremental re-check of the accepted context (done)
 

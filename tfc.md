@@ -196,6 +196,22 @@ TUCK ( a b -- b a b )
 2DROP ( a b -- )
 ```
 
+`PICK` and `ROLL` take the depth as an integer literal written immediately
+before the word, so the checker knows the exact depth and gives a precise stack
+effect. The index counts from zero at the top.
+
+```
+0 PICK   \ same as DUP:  ( a -- a a )
+1 PICK   \ same as OVER: ( a b -- a b a )
+2 PICK   \ ( a b c -- a b c a )
+0 ROLL   \ no-op
+1 ROLL   \ same as SWAP: ( a b -- b a )
+2 ROLL   \ same as ROT:  ( a b c -- b c a )
+```
+
+A non-literal index (`DUP PICK`, or an index from a variable) is not part of the
+typed core and is rejected.
+
 ## Strings
 
 ```

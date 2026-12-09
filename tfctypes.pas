@@ -1810,6 +1810,8 @@ var
   cons, crea: PEffect; rt: PTerm;
   rsSnap, rsThen, rsElse: TTermArr; tid: Integer; initEff: PEffect;
   joinedOut: TStackType; stoErr: AnsiString;
+  pickV: Int64; pickCode, pickN, pd: Integer;
+  curStk, newStk: TStackType; pickTops: TTermArr;
 begin
   stopTok := ''; err := '';
   while i < n do
@@ -2059,6 +2061,43 @@ begin
       if not CellStorable(vt, stoErr) then
       begin err := '!: ' + stoErr; Exit(False); end;
       run^.Outp := rest2;
+    end
+    else if (utok = 'PICK') or (utok = 'ROLL') then
+    begin
+      (* Compile-time-constant stack access. The index must be an integer
+         literal written immediately before the word, so the checker knows the
+         exact depth and can give a precise stack effect: PICK copies the
+         element that deep to the top, ROLL removes it and moves it to the top
+         (0 PICK is DUP, 1 PICK is OVER; 1 ROLL is SWAP, 2 ROLL is ROT). The
+         runtime-index form is not in the typed core. *)
+      if (i = 0) or not IsIntLiteral(toks[i-1]) then
+      begin err := utok + ' needs an integer literal index immediately before it'; Exit(False); end;
+      Val(toks[i-1], pickV, pickCode);
+      if (pickCode <> 0) or (pickV < 0) or (pickV > 255) then
+      begin err := utok + ' index out of range (0..255): ' + toks[i-1]; Exit(False); end;
+      pickN := pickV;
+      (* drop the index literal from the model; the runtime pops it *)
+      EnsureTop(run^.Outp, top, rest);
+      if not UnifyTerm(top, MkBase(btInt)) then
+      begin err := utok + ' index must be Int: ' + UnifyErr; Exit(False); end;
+      (* reach pickN+1 deep, collecting the elements at and above the target *)
+      SetLength(pickTops, pickN + 1);
+      curStk := rest;
+      for pd := 0 to pickN do
+      begin
+        EnsureTop(curStk, top2, rest2);
+        pickTops[pd] := top2;
+        curStk := rest2;
+      end;
+      if utok = 'PICK' then
+        run^.Outp := PushElem(rest, pickTops[pickN])
+      else
+      begin
+        newStk := curStk;
+        for pd := pickN - 1 downto 0 do newStk := PushElem(newStk, pickTops[pd]);
+        run^.Outp := PushElem(newStk, pickTops[pickN]);
+      end;
+      Inc(i);
     end
     else if utok = 'VARIABLE' then
     begin

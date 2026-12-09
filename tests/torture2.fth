@@ -218,6 +218,12 @@ BOXX NEW 8 OVER .NM! NAME-OF 8 = T?
 1 2 < PICK-SHAPE 5 OVER .NM! .NM 5 = T?
 2 1 < PICK-SHAPE 6 OVER .NM! .NM 6 = T?
 
+\ compile-time-constant PICK and ROLL (index is a literal)
+5 0 PICK = T?                   \ 0 PICK is DUP: 5 5 -> equal
+10 20 1 PICK 10 = T? 20 = T? 10 = T?   \ 1 PICK is OVER: 10 20 10
+10 20 1 ROLL 10 = T? 20 = T?           \ 1 ROLL is SWAP: 20 10
+10 20 30 2 ROLL 10 = T? 30 = T? 20 = T? \ 2 ROLL is ROT: 20 30 10
+
 \ introspection words pass the gate, are stack-neutral, and run without error
 WORDS DUP
 : SEE-ME DUP * ;
