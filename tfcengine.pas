@@ -210,26 +210,15 @@ const
   HEAP_SIZE = 65536;
   MAX_COMPILE_BUF = 1024;
   MAX_ORDER = 16;
-  MAX_EDITOR_LINES = 256;
   CATCH_MARKER = $43415443; (* Magic Marker 'CATC' *)
   NUMERIC_TYPES = [ftInteger, ftDouble, ftReal];
   (* The free-list allocator (ALLOC/FREE) owns the upper half of the heap.
      The bump allocator (HERE/ALLOT/VARIABLE/BUFFER:) owns the lower half. *)
   GC_BASE = HEAP_SIZE div 2;
-  (* Classic 64x16 Forth screen block. *)
-  BLOCK_COLS = 64;
-  BLOCK_ROWS = 16;
-  BLOCK_SIZE = BLOCK_COLS * BLOCK_ROWS; (* 1024 bytes per block *)
 
   OBJ_STORE_SIZE = 65536;  (* value cells in the object store *)
 
 type
-  (* Line buffer used by the built-in text editor. *)
-  TEditorBuffer = record
-    Lines: array[1..MAX_EDITOR_LINES] of ShortString;
-    LineCount: Integer;
-  end;
-
   (* Record of a named heap allocation (VARIABLE / BUFFER:). *)
   PHeapSymbol = ^THeapSymbol;
   THeapSymbol = record
@@ -239,9 +228,6 @@ type
     ElemType: TForthType;  (* element type stored *)
     Prev: PHeapSymbol;     (* linked list chain *)
   end;
-
-  (* In-memory image of one 64x16 Forth screen block. *)
-  TBlockData = array[0..BLOCK_SIZE - 1] of Char;
 
   (* Block header for the free-list allocator. *)
   PBlockHeader = ^TBlockHeader;
@@ -334,14 +320,8 @@ var
      until then, which reads as decimal. *)
   BaseVarAddr: Integer = -1;
 
-  (* Text editor line buffer *)
-  EdBuffer: TEditorBuffer;
-
   (* Chain of named heap allocations, most recent first *)
   HeapSymbols: PHeapSymbol = nil;
-
-  (* Running size of the record currently being described by STRUCT/FIELD. *)
-  StructOffset: Integer = 0;
 
   (* Object system state. *)
   ObjStore: array[0..OBJ_STORE_SIZE - 1] of TForthValue;  (* value-cell heap *)
@@ -366,11 +346,6 @@ var
   (* Pictured numeric output hold buffer, built right to left by # / #S / HOLD /
      SIGN between <# and #>. *)
   PicBuf: ShortString = '';
-
-  (* Current screen block editor state *)
-  CurrentBlockData: TBlockData;
-  CurrentBlockNum: Integer = 1;
-  BlockFileName: ShortString = 'FORTH.BLK';
 
   (* Compiler State *)
   State: Integer = 0; (* 0 = Interpret, 1 = Compile *)
@@ -654,7 +629,7 @@ begin
 end;
 
 (* A filename argument: a string on the data stack if present, otherwise the
-   next token on the line.  Used by SAVE-BUF/LOAD-BUF/BLOCK-FILE. *)
+   next token on the line.  Used by SAVE-IMAGE/LOAD-IMAGE. *)
 function FileNameArg: ShortString;
 var
   v: TForthValue;
@@ -2854,292 +2829,6 @@ begin
   until depth <= 0;
 end;
 
-(* --- Text Editor --- *)
-
-procedure OpEditClear; (* CLEAR ( -- ) *)
-var
-  i: Integer;
-begin
-  for i := 1 to MAX_EDITOR_LINES do
-    EdBuffer.Lines[i] := '';
-  EdBuffer.LineCount := 0;
-  WriteLn(EngineOut, 'Editor buffer cleared.');
-end;
-
-procedure OpEditAppend; (* APPEND ( text-str -- ) *)
-var
-  v: TForthValue;
-begin
-  v := PopD;
-  if v.VType <> ftString then
-  begin
-    FreeValue(v);
-    raise Exception.Create('APPEND requires a string argument');
-  end;
-
-  if EdBuffer.LineCount >= MAX_EDITOR_LINES then
-  begin
-    FreeValue(v);
-    raise Exception.Create('Editor buffer full');
-  end;
-
-  Inc(EdBuffer.LineCount);
-  if v.StrPtr <> nil then
-    EdBuffer.Lines[EdBuffer.LineCount] := v.StrPtr^
-  else
-    EdBuffer.Lines[EdBuffer.LineCount] := '';
-
-  FreeValue(v);
-end;
-
-procedure OpEditList; (* LIST ( -- ) *)
-var
-  i: Integer;
-begin
-  WriteLn(EngineOut, '=== EDITOR BUFFER (', EdBuffer.LineCount, ' lines) ===');
-  if EdBuffer.LineCount = 0 then
-    WriteLn(EngineOut, '<empty>')
-  else
-    for i := 1 to EdBuffer.LineCount do
-      WriteLn(EngineOut, i:3, ': ', EdBuffer.Lines[i]);
-  WriteLn(EngineOut, '================================');
-end;
-
-procedure OpEditDelete; (* DELETE-LINE ( line-num -- ) *)
-var
-  v: TForthValue;
-  TargetLine, i: Integer;
-begin
-  v := PopD;
-  if v.VType <> ftInteger then
-  begin
-    FreeValue(v);
-    raise Exception.Create('DELETE-LINE requires line number');
-  end;
-
-  TargetLine := v.IntVal;
-  FreeValue(v);
-
-  if (TargetLine < 1) or (TargetLine > EdBuffer.LineCount) then
-    raise Exception.Create('Line number out of range');
-
-  for i := TargetLine to EdBuffer.LineCount - 1 do
-    EdBuffer.Lines[i] := EdBuffer.Lines[i + 1];
-
-  EdBuffer.Lines[EdBuffer.LineCount] := '';
-  Dec(EdBuffer.LineCount);
-  WriteLn(EngineOut, 'Line ', TargetLine, ' deleted.');
-end;
-
-procedure OpEditInsert; (* INSERT-LINE ( line-num text-str -- ) *)
-var
-  vText, vLine: TForthValue;
-  TargetLine, i: Integer;
-  InsertText: ShortString;
-begin
-  vText := PopD;
-  vLine := PopD;
-
-  if vLine.VType <> ftInteger then
-  begin
-    FreeValue(vText); FreeValue(vLine);
-    raise Exception.Create('INSERT-LINE requires integer line number first');
-  end;
-
-  TargetLine := vLine.IntVal;
-  FreeValue(vLine);
-
-  if vText.VType = ftString then
-  begin
-    if vText.StrPtr <> nil then InsertText := vText.StrPtr^ else InsertText := '';
-    FreeValue(vText);
-  end
-  else
-  begin
-    FreeValue(vText);
-    raise Exception.Create('INSERT-LINE requires string content');
-  end;
-
-  if EdBuffer.LineCount >= MAX_EDITOR_LINES then
-    raise Exception.Create('Editor buffer full');
-
-  if (TargetLine < 1) or (TargetLine > EdBuffer.LineCount + 1) then
-    raise Exception.Create('Target line number out of valid range');
-
-  (* Shift existing lines down to make room, then place the new line. *)
-  for i := EdBuffer.LineCount downto TargetLine do
-    EdBuffer.Lines[i + 1] := EdBuffer.Lines[i];
-
-  EdBuffer.Lines[TargetLine] := InsertText;
-  Inc(EdBuffer.LineCount);
-
-  WriteLn(EngineOut, 'Inserted line at position ', TargetLine, '.');
-end;
-
-procedure OpEditRun; (* RUN ( -- )  compile and execute the buffer *)
-var
-  i: Integer;
-begin
-  if EdBuffer.LineCount = 0 then
-  begin
-    WriteLn(EngineOut, 'Nothing to run: buffer empty.');
-    Exit;
-  end;
-
-  WriteLn(EngineOut, '--- Executing Buffer ---');
-  for i := 1 to EdBuffer.LineCount do
-    if Trim(EdBuffer.Lines[i]) <> '' then
-      ProcessLine(EdBuffer.Lines[i]);
-  WriteLn(EngineOut, '--- Execution Complete ---');
-end;
-
-procedure OpEditSave; (* SAVE-BUF ( filename-str -- ) or SAVE-BUF <name> *)
-var
-  FileName: ShortString;
-  F: TextFile;
-  i: Integer;
-begin
-  FileName := FileNameArg;
-  if Trim(FileName) = '' then
-    raise Exception.Create('SAVE-BUF requires a filename');
-
-  AssignFile(F, FileName);
-  {$I-} Rewrite(F); {$I+}
-  if IOResult <> 0 then
-    raise Exception.Create('Failed to create file: ' + FileName);
-
-  try
-    for i := 1 to EdBuffer.LineCount do
-      WriteLn(F, EdBuffer.Lines[i]);
-  finally
-    CloseFile(F);
-  end;
-
-  WriteLn(EngineOut, 'Saved ', EdBuffer.LineCount, ' line(s) to "', FileName, '".');
-end;
-
-procedure OpEditLoad; (* LOAD-BUF ( filename-str -- ) or LOAD-BUF <name> *)
-var
-  FileName: ShortString;
-  F: TextFile;
-  LineStr: String;
-  i: Integer;
-begin
-  FileName := FileNameArg;
-  if Trim(FileName) = '' then
-    raise Exception.Create('LOAD-BUF requires a filename');
-
-  if not FileExists(FileName) then
-    raise Exception.Create('File not found: ' + FileName);
-
-  AssignFile(F, FileName);
-  {$I-} Reset(F); {$I+}
-  if IOResult <> 0 then
-    raise Exception.Create('Failed to open file: ' + FileName);
-
-  for i := 1 to MAX_EDITOR_LINES do
-    EdBuffer.Lines[i] := '';
-  EdBuffer.LineCount := 0;
-
-  try
-    while not Eof(F) and (EdBuffer.LineCount < MAX_EDITOR_LINES) do
-    begin
-      ReadLn(F, LineStr);
-      Inc(EdBuffer.LineCount);
-      EdBuffer.Lines[EdBuffer.LineCount] := LineStr;
-    end;
-  finally
-    CloseFile(F);
-  end;
-
-  WriteLn(EngineOut, 'Loaded ', EdBuffer.LineCount, ' line(s) from "', FileName, '".');
-end;
-
-procedure OpEditFindReplace; (* FIND-REPLACE ( old-str new-str -- ) *)
-var
-  vOld, vNew: TForthValue;
-  OldStr, NewStr: ShortString;
-  i, MatchCount: Integer;
-
-  (* Replace every occurrence of OldSub in S with NewSub, counting matches.
-     A single forward pass avoids rescanning text just inserted. *)
-  function StringReplaceAll(const S, OldSub, NewSub: ShortString): ShortString;
-  var
-    Res: String;
-    j: Integer;
-  begin
-    Res := '';
-    j := 1;
-    while j <= Length(S) do
-    begin
-      if (OldSub <> '') and (Copy(S, j, Length(OldSub)) = OldSub) then
-      begin
-        Res := Res + NewSub;
-        Inc(j, Length(OldSub));
-        Inc(MatchCount);
-      end
-      else
-      begin
-        Res := Res + S[j];
-        Inc(j);
-      end;
-    end;
-    Result := Copy(Res, 1, 255);
-  end;
-
-begin
-  vNew := PopD;
-  vOld := PopD;
-
-  if (vOld.VType <> ftString) or (vNew.VType <> ftString) then
-  begin
-    FreeValue(vOld); FreeValue(vNew);
-    raise Exception.Create('FIND-REPLACE requires two string arguments');
-  end;
-
-  if vOld.StrPtr <> nil then OldStr := vOld.StrPtr^ else OldStr := '';
-  if vNew.StrPtr <> nil then NewStr := vNew.StrPtr^ else NewStr := '';
-  FreeValue(vOld);
-  FreeValue(vNew);
-
-  if OldStr = '' then
-    raise Exception.Create('Search target string cannot be empty');
-
-  MatchCount := 0;
-  for i := 1 to EdBuffer.LineCount do
-    EdBuffer.Lines[i] := StringReplaceAll(EdBuffer.Lines[i], OldStr, NewStr);
-
-  WriteLn(EngineOut, 'Replaced ', MatchCount, ' occurrence(s) of "', OldStr, '" with "', NewStr, '".');
-end;
-
-procedure OpEditMode; (* EDIT ( -- )  interactive multi-line entry *)
-var
-  LineInput: String;
-begin
-  WriteLn(EngineOut, '--- Interactive Text Editor ---');
-  WriteLn(EngineOut, 'Type lines of Forth code. Type END on a new line to finish.');
-  WriteLn(EngineOut);
-
-  while True do
-  begin
-    Write(EngineOut, EdBuffer.LineCount + 1:3, ': ');
-    if not EngineReadLn(LineInput) then Break;
-    if UpperCase(Trim(LineInput)) = 'END' then Break;
-
-    if EdBuffer.LineCount < MAX_EDITOR_LINES then
-    begin
-      Inc(EdBuffer.LineCount);
-      EdBuffer.Lines[EdBuffer.LineCount] := LineInput;
-    end
-    else
-    begin
-      WriteLn(EngineOut, 'Buffer full!');
-      Break;
-    end;
-  end;
-  WriteLn(EngineOut, 'Exited editor mode. Current total lines: ', EdBuffer.LineCount);
-end;
-
 (* --- Named Heap Variables --- *)
 
 procedure RegisterHeapSymbol(const Name: ShortString; Addr, Size: Integer; ElemType: TForthType);
@@ -3213,96 +2902,42 @@ begin
   RegisterHeapSymbol(Name, addr, sz, ftInteger);
 end;
 
-(* --- Records (STRUCT / FIELD / END-STRUCT) --- *)
+(* --- Object fields --- *)
 
-(* Runtime for a FIELD word: add the field's byte offset to a base address.
-   ( addr -- addr+offset ).  Accepts a data address or a plain integer base. *)
-procedure OpFieldRuntime;
-var
-  v: TForthValue;
-  base: Integer;
-begin
-  v := PopD;
-  if v.VType = ftDataAddr then base := v.DataAddr
-  else if v.VType = ftInteger then base := v.IntVal
-  else
-  begin
-    FreeValue(v);
-    raise Exception.Create('field accessor requires an address');
-  end;
-  PushD(MakeDataAddr(base + Integer(PtrUInt(W^.Param))));
-end;
-
-(* Runtime for the END-STRUCT size word: push the record's total byte size. *)
-procedure OpStructSizeRuntime;
-begin
-  PushD(MakeInt(Integer(PtrUInt(W^.Param))));
-end;
-
-(* STRUCT ( -- ) begin describing a record; fields start at offset 0. *)
-procedure OpStruct;
-begin
-  if State = 1 then raise Exception.Create('STRUCT cannot be used in compile mode');
-  StructOffset := 0;
-end;
-
-(* FIELD <name> ( -- ) declare a field in the aggregate currently being
-   defined.  Inside OBJECT..END-OBJECT it adds an object slot and generates a
-   dispatching getter .name and setter .name!.  Otherwise it is the byte-offset
-   record accessor used by STRUCT..END-STRUCT. *)
+(* FIELD <name> ( -- ) declares a field while an object type is open
+   (OBJECT..END-OBJECT): it adds a value-cell slot and generates a dispatching
+   getter .name and setter .name!. FIELD is only valid inside an object. *)
 procedure OpField;
 var
   Name, UName: ShortString;
-  w, getter, setter: PWord;
+  getter, setter: PWord;
   slot: Integer;
 begin
   if State = 1 then raise Exception.Create('FIELD cannot be used in compile mode');
   Name := NextRawToken;
   if Name = '' then raise Exception.Create('FIELD: expected a name');
+  if CurObjType < 0 then
+    raise Exception.Create('FIELD is only valid inside OBJECT ... END-OBJECT');
 
-  if CurObjType >= 0 then
-  begin
-    (* Object field: slot in the value-cell store, exposed as getter/setter
-       methods that dispatch on the receiver type. *)
-    UName := UpperCase(Name);
-    slot := ObjTypes[CurObjType].SlotCount;
-    Inc(ObjTypes[CurObjType].SlotCount);
+  UName := UpperCase(Name);
+  slot := ObjTypes[CurObjType].SlotCount;
+  Inc(ObjTypes[CurObjType].SlotCount);
 
-    New(getter);
-    getter^.Name := UName;
-    getter^.Code := @OpFieldGet;
-    getter^.Param := Pointer(PtrUInt(slot));
-    getter^.IsImmediate := False;
-    getter^.Prev := nil;
-    RegisterMethod(CurObjType, UName, getter);
+  New(getter);
+  getter^.Name := UName;
+  getter^.Code := @OpFieldGet;
+  getter^.Param := Pointer(PtrUInt(slot));
+  getter^.IsImmediate := False;
+  getter^.Prev := nil;
+  RegisterMethod(CurObjType, UName, getter);
 
-    New(setter);
-    setter^.Name := UName + '!';
-    setter^.Code := @OpFieldSet;
-    setter^.Param := Pointer(PtrUInt(slot));
-    setter^.IsImmediate := False;
-    setter^.Prev := nil;
-    RegisterMethod(CurObjType, UName + '!', setter);
-    Exit;
-  end;
-
-  w := AddWord(Name, @OpFieldRuntime);
-  w^.Param := Pointer(PtrUInt(StructOffset));
-  Inc(StructOffset, SizeOf(Integer));
-end;
-
-(* END-STRUCT <name> ( -- ) define <name> as a constant pushing the record
-   size, for use with ALLOC. *)
-procedure OpEndStruct;
-var
-  Name: ShortString;
-  w: PWord;
-begin
-  if State = 1 then raise Exception.Create('END-STRUCT cannot be used in compile mode');
-  Name := NextRawToken;
-  if Name = '' then raise Exception.Create('END-STRUCT: expected a name');
-  w := AddWord(Name, @OpStructSizeRuntime);
-  w^.Param := Pointer(PtrUInt(StructOffset));
+  New(setter);
+  setter^.Name := UName + '!';
+  setter^.Code := @OpFieldSet;
+  setter^.Param := Pointer(PtrUInt(slot));
+  setter^.IsImmediate := False;
+  setter^.Prev := nil;
+  RegisterMethod(CurObjType, UName + '!', setter);
 end;
 
 (* --- Object system (v1 dynamic) --- *)
@@ -3989,233 +3624,6 @@ begin
     Inc(BlockIdx);
   end;
   WriteLn(EngineOut, '================================');
-end;
-
-(* --- 64x16 Block Editor --- *)
-
-function BlockOffset(Row, Col: Integer): Integer;
-begin
-  Result := (Row * BLOCK_COLS) + Col;
-end;
-
-function GetBlockLine(Row: Integer): ShortString;
-var
-  c: Integer;
-  S: ShortString;
-begin
-  S := '';
-  for c := 0 to BLOCK_COLS - 1 do
-    S := S + CurrentBlockData[BlockOffset(Row, c)];
-  Result := S;
-end;
-
-procedure SetBlockLine(Row: Integer; const S: ShortString);
-var
-  c, Len: Integer;
-begin
-  Len := Length(S);
-  for c := 0 to BLOCK_COLS - 1 do
-  begin
-    if c < Len then
-      CurrentBlockData[BlockOffset(Row, c)] := S[c + 1]
-    else
-      CurrentBlockData[BlockOffset(Row, c)] := ' ';
-  end;
-end;
-
-procedure OpBlockFile; (* BLOCK-FILE ( filename-str -- ) or BLOCK-FILE <name> *)
-var
-  nm: ShortString;
-begin
-  nm := FileNameArg;
-  if nm <> '' then BlockFileName := nm;
-  WriteLn(EngineOut, 'Block file target set to: ', BlockFileName);
-end;
-
-procedure OpLoadBlock; (* LOAD-BLOCK ( block-num -- ) *)
-var
-  v: TForthValue;
-  F: File;
-  TargetNum, ReadBytes: Integer;
-begin
-  v := PopD;
-  if v.VType <> ftInteger then
-  begin
-    FreeValue(v);
-    raise Exception.Create('LOAD-BLOCK requires integer block number');
-  end;
-
-  TargetNum := v.IntVal;
-  FreeValue(v);
-
-  if not FileExists(BlockFileName) then
-  begin
-    FillChar(CurrentBlockData, BLOCK_SIZE, ' ');
-    CurrentBlockNum := TargetNum;
-    Exit;
-  end;
-
-  AssignFile(F, BlockFileName);
-  {$I-} Reset(F, 1); {$I+}
-  if IOResult <> 0 then
-    raise Exception.Create('Failed to open block file');
-
-  try
-    Seek(F, (TargetNum - 1) * BLOCK_SIZE);
-    BlockRead(F, CurrentBlockData, BLOCK_SIZE, ReadBytes);
-    if ReadBytes < BLOCK_SIZE then
-      FillChar(CurrentBlockData[ReadBytes], BLOCK_SIZE - ReadBytes, ' ');
-  finally
-    CloseFile(F);
-  end;
-
-  CurrentBlockNum := TargetNum;
-end;
-
-procedure OpSaveBlock; (* SAVE-BLOCK ( block-num -- ) *)
-var
-  v: TForthValue;
-  F: File;
-  TargetNum: Integer;
-begin
-  v := PopD;
-  if v.VType <> ftInteger then
-  begin
-    FreeValue(v);
-    raise Exception.Create('SAVE-BLOCK requires integer block number');
-  end;
-
-  TargetNum := v.IntVal;
-  FreeValue(v);
-
-  AssignFile(F, BlockFileName);
-  if FileExists(BlockFileName) then
-    {$I-} Reset(F, 1) {$I+}
-  else
-    {$I-} Rewrite(F, 1) {$I+};
-
-  if IOResult <> 0 then
-    raise Exception.Create('Failed to write block file');
-
-  try
-    Seek(F, (TargetNum - 1) * BLOCK_SIZE);
-    BlockWrite(F, CurrentBlockData, BLOCK_SIZE);
-  finally
-    CloseFile(F);
-  end;
-
-  WriteLn(EngineOut, 'Saved Block #', TargetNum, ' to "', BlockFileName, '".');
-end;
-
-procedure OpListBlock; (* LIST-BLOCK ( block-num -- ) *)
-var
-  v: TForthValue;
-  TargetNum, r: Integer;
-begin
-  if (DSP > 0) and (DStack[DSP].VType = ftInteger) then
-  begin
-    v := PopD;
-    TargetNum := v.IntVal;
-    FreeValue(v);
-    PushD(MakeInt(TargetNum));
-    OpLoadBlock;
-  end
-  else
-    TargetNum := CurrentBlockNum;
-
-  WriteLn(EngineOut, '=== FORTH BLOCK #', TargetNum:3, ' (64x16) ===');
-  for r := 0 to BLOCK_ROWS - 1 do
-    WriteLn(EngineOut, r:2, ': |', GetBlockLine(r), '|');
-  WriteLn(EngineOut, '==================================================================');
-end;
-
-procedure OpEditBlock; (* EDIT-BLOCK ( block-num -- )  interactive *)
-var
-  v: TForthValue;
-  TargetNum, r: Integer;
-  InputLine: String;
-begin
-  if (DSP > 0) and (DStack[DSP].VType = ftInteger) then
-  begin
-    v := PopD;
-    TargetNum := v.IntVal;
-    FreeValue(v);
-    PushD(MakeInt(TargetNum));
-    OpLoadBlock;
-  end
-  else
-    TargetNum := CurrentBlockNum;
-
-  WriteLn(EngineOut, #27'[2J'#27'[H'); (* clear screen via ANSI escapes *)
-  WriteLn(EngineOut, '=================== VISUAL BLOCK EDITOR (BLOCK #', TargetNum:3, ') ===================');
-  WriteLn(EngineOut, 'Commands: <line 0-15> <text>, or SAVE, LIST, QUIT.');
-  WriteLn(EngineOut, '------------------------------------------------------------------');
-
-  while True do
-  begin
-    for r := 0 to BLOCK_ROWS - 1 do
-      WriteLn(EngineOut, r:2, ': |', GetBlockLine(r), '|');
-    WriteLn(EngineOut, '------------------------------------------------------------------');
-    Write(EngineOut, 'Block #', TargetNum, ' > ');
-    if not EngineReadLn(InputLine) then Break;
-
-    InputLine := Trim(InputLine);
-    if UpperCase(InputLine) = 'QUIT' then Break;
-
-    if UpperCase(InputLine) = 'SAVE' then
-    begin
-      PushD(MakeInt(TargetNum));
-      OpSaveBlock;
-      Continue;
-    end;
-
-    if UpperCase(InputLine) = 'LIST' then
-    begin
-      WriteLn(EngineOut, #27'[2J'#27'[H');
-      Continue;
-    end;
-
-    if (Length(InputLine) > 0) and (InputLine[1] in ['0'..'9']) then
-    begin
-      r := StrToIntDef(Copy(InputLine, 1, Pos(' ', InputLine + ' ') - 1), -1);
-      if (r >= 0) and (r < BLOCK_ROWS) then
-      begin
-        SetBlockLine(r, Copy(InputLine, Pos(' ', InputLine) + 1, 64));
-        WriteLn(EngineOut, #27'[2J'#27'[H');
-      end
-      else
-        WriteLn(EngineOut, 'Line number must be between 0 and 15.');
-    end;
-  end;
-end;
-
-procedure OpEvaluateBlock; (* EVAL-BLOCK ( block-num -- ) *)
-var
-  v: TForthValue;
-  TargetNum, r: Integer;
-  LineStr: ShortString;
-begin
-  v := PopD;
-  if v.VType <> ftInteger then
-  begin
-    FreeValue(v);
-    raise Exception.Create('EVAL-BLOCK requires integer block number');
-  end;
-
-  TargetNum := v.IntVal;
-  FreeValue(v);
-
-  PushD(MakeInt(TargetNum));
-  OpLoadBlock;
-
-  WriteLn(EngineOut, '--- Evaluating Block #', TargetNum, ' ---');
-  for r := 0 to BLOCK_ROWS - 1 do
-  begin
-    LineStr := Trim(GetBlockLine(r));
-    if LineStr <> '' then
-      ProcessLine(LineStr);
-  end;
-  WriteLn(EngineOut, '--- Block #', TargetNum, ' Evaluation Complete ---');
 end;
 
 (* --- Utility and defining words (items 2 and 3) --- *)
@@ -5503,18 +4911,6 @@ begin
   AddWord('DUMP', @OpDump);
   AddWord('.HEAP', @OpDump);
 
-  (* Text Editor *)
-  AddWord('EDIT', @OpEditMode);
-  AddWord('LIST', @OpEditList);
-  AddWord('CLEAR', @OpEditClear);
-  AddWord('APPEND', @OpEditAppend);
-  AddWord('DELETE-LINE', @OpEditDelete);
-  AddWord('INSERT-LINE', @OpEditInsert);
-  AddWord('RUN', @OpEditRun);
-  AddWord('SAVE-BUF', @OpEditSave);
-  AddWord('LOAD-BUF', @OpEditLoad);
-  AddWord('FIND-REPLACE', @OpEditFindReplace);
-
   (* Named Heap Variables *)
   AddWord('VARIABLE', @OpVariable);
   AddWord('BUFFER:', @OpBuffer);
@@ -5561,14 +4957,10 @@ begin
   AddWord('MOVE', @OpMove);
   AddWord('CMOVE', @OpCMove);
 
-  (* Records *)
-  AddWord('STRUCT', @OpStruct);
-  AddWord('FIELD', @OpField);
-  AddWord('END-STRUCT', @OpEndStruct);
-
   (* Objects *)
   AddWord('OBJECT', @OpObjectDef);
   AddWord('END-OBJECT', @OpEndObject);
+  AddWord('FIELD', @OpField);
   AddWord('NEW', @OpNew);
   AddWord('M:', @OpMethodDef);
   AddWord('SUPER', @OpSuper, True);
@@ -5580,14 +4972,6 @@ begin
   AddWord('ALLOC', @OpAlloc);
   AddWord('FREE', @OpFree);
   AddWord('.HEAPMAP', @OpHeapMap);
-
-  (* 64x16 Block Editor *)
-  AddWord('BLOCK-FILE', @OpBlockFile);
-  AddWord('LOAD-BLOCK', @OpLoadBlock);
-  AddWord('SAVE-BLOCK', @OpSaveBlock);
-  AddWord('LIST-BLOCK', @OpListBlock);
-  AddWord('EDIT-BLOCK', @OpEditBlock);
-  AddWord('EVAL-BLOCK', @OpEvaluateBlock);
 
   AddWord('SAVE-IMAGE', @OpSaveImage);
   AddWord('LOAD-IMAGE', @OpLoadImage);
@@ -6473,7 +5857,6 @@ begin
   BranchFixupCount := 0;
   CompMethodType := -1;
   CompMethodSel := '';
-  StructOffset := 0;
   EngineRunning := False;
   IP := nil;
 
@@ -6511,8 +5894,7 @@ begin
   SetLength(Selectors, BaseSelectorsLen);
   SetLength(VecStore, 0);   (* drop all vectors; none exist at base *)
 
-  (* Editor buffer and number base. *)
-  EdBuffer.LineCount := 0;
+  (* Number base. *)
   if BaseVarAddr >= 0 then PInteger(@Heap[BaseVarAddr])^ := 10;
 end;
 
