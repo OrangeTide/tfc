@@ -380,11 +380,12 @@ Dropped:
 
 ## Metacompiler
 
-The v1 target metacompiler already carries a compile-time arity and depth
-checker. In v2 the host language itself is typed, so the target can either
-inherit the host's type machinery or remain a smaller typed sublanguage. The
-target is integer-only today, so its type lattice is trivial; unifying the two
-checkers is possible but not required for a first v2.
+The v1 target metacompiler (`T:`, `RUN-TARGET`, the `TOP_*` target VM, and its
+own arity-and-depth checker) has been removed from the v2 engine. It was a
+self-contained integer-only cross-compiler with no connection to the host type
+system, and there is no use case for it going forward. It survives in the frozen
+v1 snapshot (`tfcengine1.pas`) and in the git history for anyone who wants it.
+v2 is a single typed language with no target sublanguage.
 
 ## Suggested build order
 
@@ -588,17 +589,15 @@ unifier comes in at the low end, a reworked one defines the high end.
 These figures assume the spec is treated as fixed rather than redesigned
 mid-build, and that the open questions below stay deferred rather than adopted.
 Adding implicit Int to Real widening, or type classes, would push steps 1 and 5
-up materially. Merging the target checker into the host type system, also an
-open question, is not included.
+up materially.
 
 ## Open questions
 
 Locked for the first v2 (to hold the estimate and avoid mid-build redesign):
 explicit numeric conversion only (no implicit `Int` to `Real` widening); a fixed
 overload set only (no type classes); by-reference objects with explicit `COPY`
-(no copy-on-write or value packing); no separate named interface types; modules
-are the existing vocabularies; and the target metacompiler's checker stays
-separate from the host type system. Each item below stays a possible later
+(no copy-on-write or value packing); no separate named interface types; and
+modules are the existing vocabularies. Each item below stays a possible later
 relaxation, not first-build work.
 
 - Implicit `Int` to `Real` widening at well-defined points, versus explicit
@@ -613,8 +612,6 @@ relaxation, not first-build work.
   parent (single-parent nominal inheritance). Structural interfaces in the Go
   sense were considered and dropped as more machinery than the model needs.
 - Modules beyond what vocabularies already provide.
-- Whether the target metacompiler's checker merges with the host type system or
-  stays separate.
 
 ## Status
 

@@ -893,8 +893,8 @@ questions still open in [V2-SPEC.md](V2-SPEC.md):
 - Implicit numeric promotion; v2 requires explicit `>REAL`/`>INT`.
 - The free-list allocator (`ALLOC`/`FREE`), object `COPY`/`DEEP-COPY`/`FREE`, and
   byte-heap `HERE`/`FILL`/`MOVE`.
-- Raw-memory records (`STRUCT`), vocabularies, the block editor, file loading
-  (`INCLUDE`), and the cross-compiling metacompiler.
+- Raw-memory records (`STRUCT`), vocabularies, the block editor, and file
+  loading (`INCLUDE`).
 - Object subtyping through a type variable or a quotation argument; the direct
   input case and the `IF`-arm common-ancestor join are supported (see Subtyping).
 

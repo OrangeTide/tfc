@@ -78,6 +78,12 @@ need, and we have a free-list allocator) and the tiny-kernel purity (tfc is a
 maximalist interpreter by construction). Modules are already covered by the
 vocabulary words (`VOCABULARY`/`ALSO`/`ONLY`/`DEFINITIONS`/`ORDER`).
 
+Removed from v2: the target metacompiler (`T:`, `RUN-TARGET`, the `TOP_*` target
+VM and its `TCStack` checker, the exposed target primitives, and target macros)
+is gone from the live `tfcengine.pas`. It was integer-only and unconnected to the
+host type system, with no remaining use case. It stays in the frozen v1 and in
+git history. See the V2-SPEC Metacompiler section.
+
 ## Shipped: classic Forth words
 
 The everyday vocabulary an ANS/traditional Forth programmer expects, all done and
