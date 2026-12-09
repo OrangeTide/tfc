@@ -876,6 +876,18 @@ Progress:
   because the input radix is a runtime value. The selector dispatch now yields a
   `.`-prefixed token to a real core word (`.R`) when one exists, since object
   selectors live in a type's method table rather than the signature table.
+- **Decisions on the remaining untyped words.** Each word still outside the
+  typed core was ruled drop or defer. Dropped from the engine: `STRUCT` records
+  (objects are the typed record story; `FIELD` stayed, now object-only) and the
+  line and block editors (interactive dev tools with no typed surface), about
+  500 lines. Deferred (kept, gated out, revisit later): the memory-management
+  words `ALLOC`/`FREE` and object `COPY`/`DEEP-COPY`/`FREE`, which need a v2
+  memory model and cannot be split cleanly because `FREE` serves both the
+  free-list heap and object release; vocabularies, pending whether modules are
+  vocabularies; `INCLUDE` and `SAVE-IMAGE`/`LOAD-IMAGE`, which would need the
+  gate to type-check the source or state they load; and the byte-heap ops
+  `HERE`/`FILL`/`MOVE`/`CMOVE`. The deferred words stay reachable through the
+  host API and baked libraries, not from gated source.
 
 ### Incremental re-check of the accepted context (done)
 

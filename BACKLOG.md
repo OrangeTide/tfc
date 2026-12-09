@@ -27,14 +27,19 @@ visible without re-reading all of it.
 - **v2 roadmap.** The deferred and optional v2 items are tracked in `V2-SPEC.md`,
   with design notes recording which are closed as not worth the churn. Still
   genuinely open there: container Stage 2 (user-declarable parametric type
-  constructors) and growing the typed core to the words the gate still rejects
-  (the free-list allocator and object `COPY`/`FREE`, `STRUCT`, vocabularies, the
-  block editor, `INCLUDE`, `SAVE-IMAGE`/`LOAD-IMAGE`). Now in the typed core:
-  number bases and formatted/pictured output, and the execution-token group
-  (`'`, `[']`, `EXECUTE` on an xt, `DEFER`/`IS`, `>BODY`). Closed with rationale:
-  typed globals, the memory
-  and address refinements, the `ftBool`/`ftDouble` cleanups (the one real gap,
+  constructors). Now in the typed core: number bases and formatted/pictured
+  output, and the execution-token group (`'`, `[']`, `EXECUTE` on an xt,
+  `DEFER`/`IS`, `>BODY`). Closed with rationale: typed globals, the memory and
+  address refinements, the `ftBool`/`ftDouble` cleanups (the one real gap,
   out-of-range integer literals, is fixed), and subtyping through a type variable.
+- **Decisions on the remaining untyped words.** Dropped (removed from the
+  engine): `STRUCT` records and the text and block editors, on top of the
+  earlier metacompiler and v1 removals. Deferred (kept in the engine, gated out,
+  pending a decision or design): the memory-management words (`ALLOC`/`FREE`,
+  object `COPY`/`DEEP-COPY`/`FREE`) pending a v2 memory model and because `FREE`
+  is shared; vocabularies pending the modules question; `INCLUDE` and
+  `SAVE-IMAGE`/`LOAD-IMAGE`, which need the gate to check the source or state
+  they load; and the byte-heap ops `HERE`/`FILL`/`MOVE`/`CMOVE`.
 
 ## Static typing
 

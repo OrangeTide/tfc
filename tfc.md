@@ -972,19 +972,29 @@ always complete or absent, never half-faithful.
 
 ## Not yet in the typed core
 
-Several engine features are not part of the typed core, so they are not
-reachable from typed source. Some exist in the engine and await typing; some are
-design questions still open in [V2-SPEC.md](V2-SPEC.md):
+A few engine features remain outside the typed core, so they are not reachable
+from typed source. They are deferred, kept in the engine pending a decision or
+design, and tracked in [V2-SPEC.md](V2-SPEC.md):
 
 - A `CATCH`/`THROW` pair. tfc raises with `ABORT`/`?ABORT` and catches with
-  `RECOVER` instead (see Error handling).
+  `RECOVER` instead (see Error handling). This is a design choice, not a gap.
 - Implicit numeric promotion; tfc requires explicit `>REAL`/`>INT`.
-- The free-list allocator (`ALLOC`/`FREE`), object `COPY`/`DEEP-COPY`/`FREE`, and
-  byte-heap `HERE`/`FILL`/`MOVE`.
-- Raw-memory records (`STRUCT`), vocabularies, the block editor, and file
-  loading (`INCLUDE`).
+- The memory-management words: the free-list allocator (`ALLOC`/`FREE`) and
+  object `COPY`/`DEEP-COPY`/`FREE`, pending a v2 memory model. `FREE` is shared
+  between the two, so they move together.
+- Vocabularies (`VOCABULARY`/`ALSO`/`ONLY`/`DEFINITIONS`/`ORDER`), pending the
+  modules question.
+- File loading (`INCLUDE`) and the binary session image (`SAVE-IMAGE`/
+  `LOAD-IMAGE`), which both need the gate to check the source or state they
+  bring in.
+- Byte-heap raw-memory ops (`HERE`/`FILL`/`MOVE`/`CMOVE`).
 - Object subtyping through a type variable or a quotation argument; the direct
   input case and the `IF`-arm common-ancestor join are supported (see Subtyping).
+
+Raw-memory records (`STRUCT`), the line and block editors, and the dynamic
+predecessor language have been removed; objects are the record story, and the
+editors were interactive dev tools with no place in the typed surface. They
+remain in git history (the predecessor at the `v0.1.0` tag).
 
 ## Testing
 
