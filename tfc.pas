@@ -19,13 +19,9 @@ uses
 const
   (* The release number is the single source of truth in the VERSION file; the
      makefile generates version.inc (one Pascal const) from it, so -V and the
-     banner always report the built version with no hand-edited literal. The
-     language milestone (v1 dynamic, v2 static) is a separate axis and stays a
-     literal here, since it tracks the language, not a release. *)
+     banner always report the built version with no hand-edited literal. *)
   {$I version.inc}
-  TFC_LANG = 'v2';
-  TFC_VERSION = 'tfc (Typed Forth Calculator) ' + TFC_RELEASE +
-                ' (language ' + TFC_LANG + ')';
+  TFC_VERSION = 'tfc (Typed Forth Calculator) ' + TFC_RELEASE;
 
 (* Is standard input an interactive terminal (rather than a pipe or file)? *)
 function StdinIsTTY: Boolean;
