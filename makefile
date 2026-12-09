@@ -56,8 +56,7 @@ endif
 # The release version is kept in the VERSION file, the single source of truth.
 # version.inc is a generated Pascal const included by tfc.pas; it is gitignored,
 # so a fresh checkout regenerates it from VERSION and nothing generated is
-# committed. Bump the release by editing VERSION. The language milestone (v1/v2)
-# is separate and lives in tfc.pas.
+# committed. Bump the release by editing VERSION.
 version.inc: VERSION
 	@printf "  TFC_RELEASE = '%s';\n" "$$(tr -d ' \t\r\n' < VERSION)" > $@
 
@@ -66,22 +65,15 @@ version.inc: VERSION
 tfc: tfc.pas tfcengine.pas tfctypes.pas userlib.inc version.inc
 	$(FPC) $(FPCFLAGS) tfc.pas
 
-# tfcengine1 is the frozen v1 engine snapshot; tfc1.pas is its front end. It is
-# kept buildable and tested while the live tfcengine evolves into the typed v2.
-# It shares the generated userlib.inc and version.inc with tfc.
-tfc1: tfc1.pas tfcengine1.pas userlib.inc version.inc
-	$(FPC) $(FPCFLAGS) tfc1.pas
-
 # The tfc v2 static type checker lives in the tfctypes unit; tctest is its
 # standalone test driver. It has no dependency on the v1 engine.
 tctest: tctest.pas tfctypes.pas
 	$(FPC) $(FPCFLAGS) tctest.pas
 
-# The v1 torture suite runs against the frozen tfc1; the v2 engine smoke test
-# runs against the live tfc; the v2 type checker runs its own standalone driver.
-# run.sh and run2.sh honor a TFC environment variable for the binary.
-check: tfc tfc1 tctest
-	@TFC=./tfc1 sh tests/run.sh
+# The v2 engine smoke test and runtime-fault rollback tests run against the live
+# tfc; the v2 type checker runs its own standalone driver. run2.sh and faults.sh
+# honor a TFC environment variable for the binary.
+check: tfc tctest
 	@TFC=./tfc sh tests/run2.sh
 	@TFC=./tfc sh tests/faults.sh
 	@./tctest
@@ -147,6 +139,5 @@ regen-icons:
 clean:
 	rm -f tfc tfc.o tfcengine.o tfcengine.ppu userlib.inc version.inc
 	rm -f tctest tctest.o tfctypes.o tfctypes.ppu
-	rm -f tfc1 tfc1.o tfcengine1.o tfcengine1.ppu
 
 .PHONY: check clean install install-desktop uninstall uninstall-desktop icons regen-icons

@@ -5,31 +5,23 @@ describes what tfc v2 is, the type system it rests on, the word set it keeps or
 drops, and the order it could be built in. A closing section gives a relative
 effort estimate in engineer-days, not a dated schedule.
 
-## Relationship to v1
+## Background
 
-v1 is the current tfc: a dynamically typed Forth. Values carry a runtime type
-tag (`TForthValue`), arithmetic promotes at runtime (`MatchMathTypes`), and the
-only compile-time stack model is the target metacompiler's arity and depth
-checker. It is the working prototype that informed this spec, and it remains the
-dynamic language.
-
-v2 is statically typed: every word has a known stack effect, and a program is
+tfc is statically typed: every word has a known stack effect, and a program is
 checked before it runs. Full Forth compatibility is not a goal. Words that
 cannot be given a single static stack effect are adapted or removed rather than
 kept.
 
-`v1` and `v2` are this project's internal milestone labels, not a public or
-API-facing version scheme (release versioning is separate, SemVer in the
-`VERSION` file). There are no external consumers, so backward compatibility is
-low-stakes. v1 is preserved rather than maintained forever: when the engine
-begins diverging for v2, the working engine is frozen as a snapshot
-(`tfcengine1.pas`, deprecated eventually), and the live, unnumbered
-`tfcengine.pas` evolves into v2. The `v0.1.0` tag already pins v1 in history, so
-the snapshot file is cut only when engine mutation actually starts, not before.
+A dynamically typed predecessor (the "v1" milestone: runtime type tags, runtime
+arithmetic promotion, no compile-time stack model) was the working prototype
+that informed this spec. It has been removed from the tree and is preserved at
+the `v0.1.0` tag for anyone who wants it. Release versioning is separate (SemVer,
+in the `VERSION` file); there are no external consumers, so compatibility is
+low-stakes.
 
-The payoff is that a large class of errors is caught at compile time, before
-the first test runs: stack underflow, arity mismatch, type mismatch, and
-branches that would leave the stack in different shapes.
+The payoff is that a large class of errors is caught at compile time, before the
+first test runs: stack underflow, arity mismatch, type mismatch, and branches
+that would leave the stack in different shapes.
 
 ## The core idea: row-polymorphic stack effects
 
@@ -337,7 +329,7 @@ parent.
 
 ## Word set: keep, adapt, drop
 
-This is the policy for the current v1 word surface under v2's type rules.
+This is the policy for the classic Forth word surface under the type rules.
 
 Kept with row-polymorphic effects:
 
@@ -380,221 +372,16 @@ Dropped:
 
 ## Metacompiler
 
-The v1 target metacompiler (`T:`, `RUN-TARGET`, the `TOP_*` target VM, and its
-own arity-and-depth checker) has been removed from the v2 engine. It was a
-self-contained integer-only cross-compiler with no connection to the host type
-system, and there is no use case for it going forward. It survives in the frozen
-v1 snapshot (`tfcengine1.pas`) and in the git history for anyone who wants it.
-v2 is a single typed language with no target sublanguage.
-
-## Suggested build order
-
-1. The stack-effect algebra and the unifier: element variables, row variables,
-   substitution, composition. No language yet, just the checker over a token
-   stream with a fixed table of core signatures.
-2. Colon definitions with inference, and boundary annotations checked against
-   inferred effects. Recursion with required annotations.
-3. Typed control flow: `IF`/`ELSE`/`THEN` and loops as quotation-typed forms,
-   with the same-effect rule on branches and the neutral-body rule on loops.
-4. Quotations and `EXECUTE` as typed higher-order values.
-5. Numerics: overload resolution and the conversion words.
-6. Records and objects: the value-cell object store, fields as generic
-   getter/setter methods, single parent inheritance with prefix layout, `M:`
-   attachment, `NEW` with optional `.init`, open and sealed, static dispatch
-   with a runtime fallback for parent-typed receivers.
-7. The adapted error-handling construct.
-
-Each step is checkable on its own and should carry its own tests, the same way
-v1 features did.
-
-## Implementation approach and effort estimate
-
-### Approach: freeze the v1 engine, evolve the live engine into v2
-
-Two ways to reach v2 were weighed: extend the live interpreter in place, or build
-v2 by forking the runtime and adding a static type layer on top. The fork is both
-the spec's intent and the more straightforward path. Concretely (decided for this
-project): freeze the current working engine as a snapshot `tfcengine1.pas` and let
-the live, unnumbered `tfcengine.pas` evolve into v2. The snapshot is the
-deprecated-eventually fallback; the `v0.1.0` tag already pins v1 in history.
-
-Grounding, from the current engine. Since this spec was drafted the engine was
-extracted from the single-file program into a reusable unit, which makes the fork
-cheaper than the estimate below assumed:
-
-- The engine is now the `tfcengine` unit (`tfcengine.pas`, about 7,000 lines), a
-  maximalist immediate-mode interpreter; `tfc.pas` is a thin CLI over it. Forking
-  is a unit copy, and the CLI, I/O hooks, reset/shutdown, and host API
-  (`Eval`/`LoadSource`, stack access) are already factored out.
-- Values are runtime-tagged (`TForthType = (ftInteger, ftDouble, ftReal,
-  ftString, ftCodeAddr, ftDataAddr, ftObject)`). There is no `ftBool`.
-- The host `:` compiler has no compile-time stack model, but it already buffers a
-  definition into `CompileBuffer` and finalizes at `;`, and `TWord.BodyLen` now
-  records a body's length, so a body is self-describing. The two-phase
-  "buffer, check, then compile" shape step 0 needs is therefore a smaller change
-  than a pure immediate-mode loop would be: the checker runs over the buffered
-  body before `OpSemicolon` commits it.
-- The only existing compile-time checker is the target metacompiler's, and it is
-  depth-only (a `MinIn`/`Delta` integer pair per opcode). It counts stack slots.
-  It has no type variables, no row variables, and no unifier, so it does not
-  reduce the v2 work. It only shows a simpler cousin was built.
-- The object system was already built as v2's runtime substrate: single-receiver
-  dispatch, method tables, inheritance by prefix layout, `NEW` with optional
-  `.init`, `SEALED`, `COPY`. It has since been hardened in ways v2's typed object
-  layer (step 6) reuses directly: `FREE` is guarded against use-after-free by a
-  generation stamp in each handle, `=` compares objects by identity, and
-  `DEEP-COPY` provides a recursive value copy.
-
-Extension is the harder path, not the easier one:
-
-1. v1 executes words as it reads them (immediate mode). A static checker needs a
-   two-phase model: buffer a whole definition, check it, then compile. That
-   fights v1's core loop.
-2. v2's premise is that a program is checked before it runs. v1's whole value
-   model is runtime tags plus `MatchMathTypes` promotion. Extending drags that
-   dynamic machinery along as dead weight.
-3. v2 removes words that are still in v1's Pascal core and prelude: `?DUP`,
-   runtime-index `PICK` and `ROLL`, `CATCH` and `THROW`, the `ftDouble` split,
-   and integer-as-flag.
-4. It risks destabilizing a working, tested v1, which this spec says should stay
-   exactly as it is.
-
-The fork is cheaper because it reuses the engine, object store, dictionary,
-vocabularies, locals, quotation runtime, I/O, and target metacompiler as they
-are. The genuinely new code is the static type layer. So the rewrite here means
-copying the engine unit, stripping the untypeable words, and adding a type
-front-end, which is far less work than a from-scratch rebuild.
-
-Sequencing that de-risks the critical path: step 1 (the unifier) is a pure
-function of a token stream and a fixed signature table, with no language and no
-engine dependency. So it is built first as a standalone unit (`tfctypes.pas`)
-with its own test driver, changing no engine code and leaving the running v1
-untouched. The engine freeze (cutting `tfcengine1.pas`) and the strip/two-phase
-work of step 0 happen only once that unit is proven and ready to bind, so no
-irreversible change is made while the highest-risk piece is still unvalidated.
-
-### Estimate
-
-Engineer-days below are focused solo work. New LOC is net new Pascal on top of
-the forked runtime. Step numbers follow the build order above, with an added
-step 0 for the fork. Execution order differs from the numbering: step 1 (the
-standalone `tfctypes` unit) is built first to de-risk, and step 0 (the engine
-freeze and strip) follows once the unifier is proven.
-
-| # | Step | New LOC | Days | Risk |
-|---|------|--------:|-----:|------|
-| 0 | Freeze `tfcengine1.pas` and strip/adapt the live engine: remove `?DUP`, runtime `PICK`/`ROLL`, `CATCH`/`THROW`, collapse `ftDouble` into one Int, add `ftBool`, run the checker over the buffered body before `;` commits it (two-phase). Cheaper than first estimated: the unit is already extracted and `CompileBuffer` + `TWord.BodyLen` give the buffering | 250-450 | 2-3 | Med |
-| 1 | Stack-effect algebra and unifier: element type vars, row vars, substitution, occurs-check, composition by unification, core signature table | 600-900 | 5-8 | High |
-| 2 | Colon inference, boundary annotations, required-annotation recursion | 300-500 | 3-5 | Med |
-| 3 | Typed control flow: `IF`/`ELSE`/`THEN` and loops, same-effect branch rule, neutral-body loop rule | 250-400 | 3-4 | Med |
-| 4 | Quotations carry typed effects, typed `EXECUTE` (runtime forked from v1) | 200-300 | 2-3 | Low |
-| 5 | Numerics: compile-time overload resolution, `>INT`/`>REAL`/`>STR` | 200-300 | 2-3 | Low |
-| 6 | Objects typed layer: field type annotations, fields as typed methods, compile-time vtable with runtime fallback, check `M:`/`NEW` against declared effects (runtime store forked from v1) | 400-600 | 4-6 | Med |
-| 7 | Typed error-handling construct: protected and handler quotations with matching output effect | 200-300 | 2-4 | Med |
-| - | Integration, per-step negative-test suites (like `tests/badeffect.fth`), manual docs | - | 6-8 | - |
-
-Totals: roughly 2,500 to 4,000 new LOC, and about 35 to 45 engineer-days, which
-is near 7 to 9 focused weeks solo.
-
-### What dominates and where the risk sits
-
-- Step 1 is the critical path and the real risk. It gates steps 2 through 5, it
-  has no precedent in the codebase, and getting unification, row variables, the
-  occurs-check, and composition right is where this kind of project usually
-  overruns. If step 1 lands clean, the rest is mechanical.
-- Step 6 is cheaper than it looks only because the runtime half is forked from
-  v1. Done from scratch it would be two to three times the figure above. This is
-  the single biggest reason the fork beats both from-scratch and in-place
-  extension.
-- Steps 4 and 5 are low-risk once step 1 exists.
-
-### Step 1 task breakdown
-
-Step 1 is the standalone checker: it runs over a token stream with a fixed
-signature table, no colon definitions yet (those are step 2). The deliverable is
-a checker you can feed a word sequence and get back either the composed effect or
-a located type error. It breaks into ordered, independently testable pieces.
-
-1. **Type-term and effect representation** (about 120 to 180 LOC, 1 day). Pascal
-   structures for type terms (base types `Int Real Bool String Addr`, element
-   type variables, and quotation types holding a nested effect), a node with a
-   kind tag and a pointer payload. A stack is an ordered list of element terms
-   with a row variable at the tail, and an effect is an input and output stack
-   that share variables. A fresh-variable allocator (a monotonic counter) serves
-   both element and row variables. Acceptance: build `( R a -- R a a )` in code
-   and round-trip it through the printer (item 6).
-
-2. **Substitution and occurs-check** (about 100 to 150 LOC, 1 day). An
-   environment binding element and row variables to terms, a resolve that follows
-   bindings to a term's current form, and an apply that materializes a fully
-   substituted copy. The occurs-check refuses binding a variable to a term that
-   contains it, for both element and row variables. Acceptance: binding
-   `a := Int` then resolving `( R a -- R a a )` yields `( R Int -- R Int Int )`,
-   and an occurs cycle is rejected.
-
-3. **Unification of element terms** (about 120 to 180 LOC, 1.5 days). Unify two
-   element terms: variable to anything with the occurs-check, base to the same
-   base, and quotation to quotation by recursing into both effects through item
-   4. A failure result carries the two terms that clashed. Acceptance: `Int ~ Int`
-   succeeds, `Int ~ Bool` fails, `a ~ Int` binds `a`, and quotation effects unify
-   element-wise.
-
-4. **Unification of stacks and row variables** (about 150 to 220 LOC, 2 days).
-   This is the hard part and where most of step 1's risk lives. Unify two stacks
-   from the top down, pairing element terms, then unify the remaining tails. The
-   row cases are row variable against row variable, and row variable against some
-   elements followed by a row variable. A length mismatch where neither tail is an
-   open row variable is a failure. Budget the schedule slip here. Acceptance:
-   `R a b ~ S c` binds the rows and elements consistently, `R a ~ R a b` fails,
-   and a dedicated negative-test file covers it.
-
-5. **Composition over a token stream** (about 100 to 150 LOC, 1 day). Given
-   `f : (R -- S)` then `g : (S' -- T)`, fresh-rename each word's signature per
-   use, unify `S` with `S'`, and produce `(R -- T)` under the resulting
-   substitution. Fold this across a token list, threading the running effect and
-   substitution. On failure, report at the offending token, stop, then reset
-   state for recovery, mirroring v1's `badeffect` handling. Acceptance: `DUP *`
-   composes to `( R Int -- R Int )` under a monomorphic `*`, and `DROP DROP` on a
-   one-deep input is a located error.
-
-6. **Effect pretty-printer** (about 60 to 100 LOC, 0.5 day). Render an effect as
-   `( R a a -- R a )` with stable, readable variable names assigned fresh per
-   render, used by both error messages and tests. Expose it as a debug word so
-   the test harness can print and assert. Acceptance: every example effect in this
-   spec round-trips to a canonical string.
-
-7. **Core signature table** (about 80 to 120 LOC, 0.5 day). Fixed signatures for
-   the kept shuffles `DUP DROP SWAP OVER ROT -ROT NIP TUCK 2DUP 2DROP`, integer
-   literals pushing `Int`, and arithmetic and comparison kept monomorphic here
-   (`+ - * /` as `Int Int -- Int`, comparisons as `Int Int -- Bool`). Overload
-   resolution is deferred to step 5, so this table is a placeholder for those.
-   Acceptance: each shuffle's computed effect matches the notation in this spec.
-
-8. **Checker driver and test suite** (about 80 to 120 LOC, 1 day). A mode or word
-   that reads a token stream, runs item 5, and prints the composed effect or the
-   error, with no colon parsing yet. Positive tests (shuffle compositions with
-   known results) and negative tests (unify failure, underflow) live as
-   `tests/*.fth` following the existing `tests/run.sh` pattern, including a step-1
-   analog of `tests/badeffect.fth`. Acceptance: the suite passes and the negative
-   cases fail with located, recoverable errors.
-
-Dependency order: item 1, then item 2, then items 3 and 6, then item 4, then item
-5, then items 7 and 8. Item 6 is pulled early because items 3 and 4 need it to be
-testable at all. These subtasks sum to roughly 700 to 1,000 LOC and 8 to 9 days,
-which sits at the top of step 1's band. The spread reflects item 4: a clean row
-unifier comes in at the low end, a reworked one defines the high end.
-
-### Caveats
-
-These figures assume the spec is treated as fixed rather than redesigned
-mid-build, and that the open questions below stay deferred rather than adopted.
-Adding implicit Int to Real widening, or type classes, would push steps 1 and 5
-up materially.
+The target metacompiler (`T:`, `RUN-TARGET`, the `TOP_*` target VM, and its own
+arity-and-depth checker) was removed from the engine. It was a self-contained
+integer-only cross-compiler with no connection to the type system, and there is
+no use case for it. It is preserved at the `v0.1.0` tag for anyone who wants it.
+tfc is a single typed language with no target sublanguage.
 
 ## Open questions
 
-Locked for the first v2 (to hold the estimate and avoid mid-build redesign):
-explicit numeric conversion only (no implicit `Int` to `Real` widening); a fixed
+Locked to avoid redesign churn: explicit numeric conversion only (no implicit
+`Int` to `Real` widening); a fixed
 overload set only (no type classes); by-reference objects with explicit `COPY`
 (no copy-on-write or value packing); no separate named interface types; and
 modules are the existing vocabularies. Each item below stays a possible later
@@ -615,17 +402,12 @@ relaxation, not first-build work.
 
 ## Status
 
-This closes the research path that began from the tinylang review. The findings
-that were actionable on v1 (compile-time arity checking on the target, the
-prelude, CASE, locals, records, quotations, exposed compile primitives, target
-macros, RECURSE) are implemented. Static typing is a language redefinition
-rather than a v1 feature, so it lives here as the v2 design.
-
-v2 is now scheduled work, not just a design. The plan is phased: Phase 1 builds
-the step-1 unifier as a standalone `tfctypes` unit with its own tests, changing
-no engine code; later phases freeze `tfcengine1.pas`, evolve the live engine, and
-add the typed language in the spec's build order. The fork shape and milestone
-framing above are decided; the open-question items stay deferred.
+The typed language is built and live. The checker is `tfctypes.pas` (standalone,
+driven by `tctest.pas`); the engine embeds it and gates user input a unit at a
+time. The entries below record each piece as it landed and note the decisions
+and deferrals taken along the way, so the current behavior and the remaining
+refinements are both visible. Items still open are flagged as deferred; the
+open-question list above holds the larger design relaxations.
 
 Progress:
 - **Step 1 done.** `tfctypes.pas` implements the stack-effect algebra and
@@ -635,7 +417,7 @@ Progress:
   canonical effect printer. `tctest.pas` is the standalone driver (wired into
   `make check`), with positive cases (shuffles, compositions, literals,
   monomorphic arithmetic) and negative cases (type clashes, unknown words). No
-  engine code changed; v1 still runs.
+  engine code changed at this step.
 - **Step 2 done.** The checker now parses `:` definitions, infers each body's
   effect by composition, and adds it to a user signature table (later uses
   instantiate it fresh, so definitions are let-polymorphic). An optional
@@ -697,7 +479,7 @@ Progress:
   now), `.init` constructors run by `NEW`, a `SUPER` call to a parent's
   overridden method, Self-return re-typing on inheritance, and self-recursive
   methods through their own selector. The runtime half (the value-cell object
-  store) is forked from v1 at integration (step 0), not in this unit. Covered by
+  store) lives in the engine, not in this checker unit. Covered by
   new `tctest` cases, positive and negative. Still standalone.
 - **Step 7 done (standalone layer).** Typed error handling via `RECOVER`, a
   special form with effect `( R (R -- S) (R -- S) -- S )`. The handler quotation
@@ -709,9 +491,8 @@ Progress:
   variant `( R (R -- S) (R Int -- S) -- S )` is deferred). The v1 `CATCH`/`THROW`
   are not carried over. Covered by new `tctest` cases, positive and negative.
   Still standalone.
-- **Step 0 done (fork and gate).** The engine is forked and the checker is wired
-  in. `tfcengine1.pas` plus `tfc1.pas` are the frozen v1 snapshot; the v1 torture
-  suite now runs against `tfc1`. The live `tfcengine.pas` uses `tfctypes` and
+- **Step 0 done (gate).** The checker is wired into the engine. `tfcengine.pas`
+  uses `tfctypes` and
   gates user input: `RunProtected` buffers a whole definition or top-level phrase
   (tracked by definition nesting across lines), runs the checker over all source
   accepted so far plus the new unit, and rejects a type error with a `TYPE ERROR`
@@ -932,8 +713,8 @@ Progress:
   `RECOVER` reset or restore the loop-stack depth alongside the other stacks, so a
   fault mid-loop cannot leave a stale entry. With the aliasing gone, the checker's
   rule that rejected `I`/`J` while the return-stack model is non-empty is lifted;
-  the same program now prints `0 1 2`. The frozen v1 engine keeps the old
-  behavior. Covered by a flipped `tctest` case (`rs-i-stash`, now an accept) and a
+  the same program now prints `0 1 2`. Covered by a flipped `tctest` case
+  (`rs-i-stash`, now an accept) and a
   runtime regression in `tests/torture2.fth` that sums loop indices through a
   body `>R`.
 - **Override conformance added.** Selector dispatch is dynamic at run time (the
@@ -1072,12 +853,22 @@ Progress:
   existing `OpPick`/`OpRoll` pop the index at runtime, which is correct for a
   literal, so only the checker changed. A non-literal (runtime) index is rejected
   and stays out of the typed core.
-- **The target metacompiler was removed from the v2 engine.** `T:`, `RUN-TARGET`,
+- **The target metacompiler was removed from the engine.** `T:`, `RUN-TARGET`,
   the `TOP_*` target VM, the target dictionary and image, the `TCStack` depth
   checker, and the `IsTargetMacro` word flag are gone from `tfcengine.pas` (about
-  1000 lines). It was an integer-only cross-compiler unconnected to the host type
-  system with no remaining use case. It stays in the frozen v1 (`tfcengine1.pas`)
-  and in git history. See the Metacompiler section.
+  1000 lines). It was an integer-only cross-compiler unconnected to the type
+  system with no remaining use case. It is preserved at the `v0.1.0` tag. See the
+  Metacompiler section.
+- **The dynamic predecessor (v1) was deleted.** `tfcengine1.pas`, `tfc1.pas`, the
+  `make tfc1` target, and the v1-only test fixtures and `tests/run.sh` are gone;
+  tfc is now the single typed language and `make check` builds only `tfc`,
+  `tctest`, and the two shell suites. v1 is preserved at the `v0.1.0` tag. No
+  coverage was lost: the v1 suite's checks are either already covered by the v2
+  suites (objects and `SEALED` rejection live in `tctest`, as `obj-sealed` and the
+  object cases) or were for words that are not in the typed core and so are not v2
+  behaviors (the `SAVE-IMAGE`/`LOAD-IMAGE` image round-trip, object `FREE`
+  use-after-free, and unset-`DEFER` rejection). Those words get v2 tests if and
+  when they enter the typed core, the same as any other not-yet-typed word.
 
 ### Incremental re-check of the accepted context (done)
 

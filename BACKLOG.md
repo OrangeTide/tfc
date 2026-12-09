@@ -11,9 +11,10 @@ visible without re-reading all of it.
   milestone v1: the full v1 language plus distribution and embedding (baked
   libraries, the embeddable `tfcengine` unit, reset/shutdown, the host API, and
   binary session images).
-- **v0.2.0**, `VERSION` bumped, tag pending. Language milestone v2: the static
-  type system and everything in the V2-SPEC Progress section. v2 is gated behind
-  the `TFC_LANG` fork; v1 stays frozen as `tfc1`.
+- **v0.2.0**, `VERSION` bumped, tag pending. The static type system and
+  everything in the V2-SPEC Progress section. The dynamically typed predecessor
+  (the "v1" milestone, preserved at the `v0.1.0` tag) has been removed; tfc is
+  now the single typed language.
 
 ## Open
 
@@ -33,61 +34,39 @@ visible without re-reading all of it.
   and address refinements, the `ftBool`/`ftDouble` cleanups (the one real gap,
   out-of-range integer literals, is fixed), and subtyping through a type variable.
 
-## Static typing (tfc v2)
+## Static typing
 
-Investigated whether tfc's stack could be typed at compile time. The v1 engine
-had no compile-time type model (the metacompiler's `TCStack` is arity and depth,
-target-only and integer-only), so static typing is a language redefinition, not a
-v1 feature: the row-polymorphic design needs parametric shuffle-word signatures,
-arithmetic overload resolution, and branch and loop unification, and several v1
-words (`?DUP`, runtime-index `PICK`/`ROLL`, `CATCH`/`THROW`) have no single static
-effect.
+tfc is a statically typed concatenative language. A row-polymorphic
+stack-effect checker infers each word's effect and rejects a program whose
+stacks do not line up. The checker is `tfctypes.pas` (driven by `tctest.pas`);
+the engine embeds it and gates user input a unit at a time (a whole definition
+or one top-level phrase), checking it before compiling or running it. The
+prelude and baked libraries bypass the gate. The full design and road map are in
+[V2-SPEC.md](V2-SPEC.md); its Progress section has the feature-by-feature state.
 
-Decision: v1 stays dynamic and unchanged; v2 is a separate language, specified and
-tracked in [V2-SPEC.md](V2-SPEC.md). It is built and runs through the engine gate.
-The checker is `tfctypes.pas` (driven by `tctest.pas`); the engine is forked, with
-`tfcengine1.pas`/`tfc1.pas` the frozen v1 snapshot and the live `tfcengine.pas`
-embedding the checker to gate user input a unit at a time. See the V2-SPEC
-Progress section for the feature-by-feature state.
+## Shipped: language core
 
-## Shipped in v1 (from the tinylang review)
-
-Reviewed `~/Vibe/tinylang`, a Forth-family seed language with a tiny C kernel and
-a macro prelude. It is the inverse of tfc (every word is hand-written Pascal,
-values are tagged at runtime), so a port would be a rewrite. The ideas that fit
-landed as:
-
-- Compile-time stack-effect checking for target words: a `( in -- out )` comment
-  on a `T:` word turns on a depth model that `TIF`/`TELSE`/`TTHEN` and the loops
-  verify, caught at compile time rather than at `RUN-TARGET`.
 - A baked-in Forth prelude (the `PRELUDE` array in `tfc.pas`), compiled after the
   Pascal primitives. New convenience words go here when they reduce to existing
   primitives.
-- Quotations `[: ... ;]`, named locals `{ ... }`, raw-memory records
-  (`STRUCT`/`FIELD`), the dynamic object system (which doubles as the v2 runtime
-  substrate, with generation-checked handles against use-after-free), and
-  `RECURSE`.
-- Exposed target-compile primitives (`T@` `T!` `TOPCODE` `TMACRO`, with the
-  existing `THERE` `T,` `TC,` `TALLOT` `TCREATE` `T'`), so new target control flow
-  is hand-assembled in host Forth with no Pascal change.
+- Quotations `[: ... ;]`, named locals `{ ... }`, the object system (type
+  descriptors, selectors, single-parent inheritance, generation-checked handles
+  against use-after-free), and `RECURSE`.
 
-Dropped: homoiconic macros (`{ ... }` with `$` holes). They do not shrink the
-Pascal core and fight the effect checker; the exposed-primitives path gave the
-extensibility instead. Skipped: the conservative GC'd region (no aggregate-return
-need, and we have a free-list allocator) and the tiny-kernel purity (tfc is a
-maximalist interpreter by construction). Modules are already covered by the
-vocabulary words (`VOCABULARY`/`ALSO`/`ONLY`/`DEFINITIONS`/`ORDER`).
-
-Removed from v2: the target metacompiler (`T:`, `RUN-TARGET`, the `TOP_*` target
-VM and its `TCStack` checker, the exposed target primitives, and target macros)
-is gone from the live `tfcengine.pas`. It was integer-only and unconnected to the
-host type system, with no remaining use case. It stays in the frozen v1 and in
-git history. See the V2-SPEC Metacompiler section.
+Design decisions: homoiconic macros (`{ ... }` with `$` holes) were dropped; they
+do not shrink the Pascal core and fight the effect checker. A conservative GC'd
+region was skipped (no aggregate-return need, and there is a free-list
+allocator). Modules are covered by the vocabulary words
+(`VOCABULARY`/`ALSO`/`ONLY`/`DEFINITIONS`/`ORDER`). The target metacompiler was
+removed: an integer-only cross-compiler with its own arity checker, unconnected
+to the type system and with no remaining use case (see the V2-SPEC Metacompiler
+section).
 
 ## Shipped: classic Forth words
 
-The everyday vocabulary an ANS/traditional Forth programmer expects, all done and
-covered by torture tests. See `tfc.md` for usage.
+The everyday vocabulary an ANS/traditional Forth programmer expects. The words
+that are in the typed core are exercised by the test suites; see `tfc.md` for
+usage.
 
 - Number bases and formatted output: `BASE`, `DECIMAL`/`HEX`/`BINARY`/`OCTAL`,
   `.R`/`U.R`, pictured output (`<# # #S HOLD SIGN #>`), and the `#`/`$`/`%`
@@ -99,10 +78,10 @@ covered by torture tests. See `tfc.md` for usage.
 - `CREATE`/`DOES>` with the data-space commas `,` and `C,`.
 - Introspection for interactive development: `WORDS` (optional name-prefix
   filter), `SEE` (decompile a colon word, describe other kinds), and `DUMP`.
-  All three pass the v2 type gate as stack-neutral words.
-- `PICK`/`ROLL` with a compile-time-constant (literal) index in the v2 typed
-  core: the checker reads the depth from the literal and gives an exact effect.
-  The runtime-index form stays dynamic-only (v1).
+  All three pass the type gate as stack-neutral words.
+- `PICK`/`ROLL` with a compile-time-constant (literal) index in the typed core:
+  the checker reads the depth from the literal and gives an exact effect. A
+  non-literal (runtime) index is not in the typed core.
 
 ## Shipped: command-line handling
 

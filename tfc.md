@@ -8,12 +8,10 @@ compile and run it. Values still carry a runtime tag, but types are known ahead
 of time, so a type error is reported with `TYPE ERROR` instead of surfacing at
 runtime.
 
-This manual documents the language as the type gate accepts it (v2). The
-original dynamic language (v1) is frozen and documented in the project history;
-the v2 design and its progress are tracked in
-[V2-SPEC.md](V2-SPEC.md). Some engine features that predate the type system are
-not yet part of the typed core, so they are not reachable from v2 source; the
-last section lists them.
+This manual documents the language as the type gate accepts it. The design
+rationale and the road map are tracked in [V2-SPEC.md](V2-SPEC.md). Some engine
+features that predate the type system are not yet part of the typed core, so
+they are not reachable from typed source; the last section lists them.
 
 ## Building and running
 
@@ -76,7 +74,7 @@ before anything executes:
 ```
 
 The gate accepts only the typed core described in this manual. A word outside
-it, such as a v1 runtime word that was never typed, is reported as an unknown
+it, such as an engine word that was never typed, is reported as an unknown
 word and the unit is rejected. The built-in prelude and any baked-in library
 load through a path that bypasses the gate, so they may use the full engine; it
 is user input, from files, `-e`, or the REPL, that is checked.
@@ -457,8 +455,9 @@ example `ERROR: div by zero`. A plain `ABORT ( -- )` is the no-message form: it
 never returns, so the checker lets it stand in for any stack. Write `flag IF
 ABORT THEN` to abort on a condition, or use it as the failing arm of a choice.
 
-v2 has no v1 `THROW`/`CATCH` pair. Those changed the stack shape by success or
-failure; `ABORT` diverges instead, and `RECOVER`'s matched arms do the catching.
+tfc has no `THROW`/`CATCH` pair. Such a pair would change the stack shape by
+success or failure; `ABORT` diverges instead, and `RECOVER`'s matched arms do
+the catching.
 Because strings are first-class, tfc also has no `ABORT"` parsing word: the
 message is an ordinary string on the stack.
 
@@ -896,17 +895,17 @@ words, or the object system. `SaveImage` detects any of these up front and stops
 with a message naming the word, without writing a partial file, so an image is
 always complete or absent, never half-faithful.
 
-## Not yet in v2
+## Not yet in the typed core
 
-Several v1 features are not part of the typed core, so they are not reachable
-from v2 source. Some exist in the engine and await typing; some are design
-questions still open in [V2-SPEC.md](V2-SPEC.md):
+Several engine features are not part of the typed core, so they are not
+reachable from typed source. Some exist in the engine and await typing; some are
+design questions still open in [V2-SPEC.md](V2-SPEC.md):
 
 - Number base control (`HEX`, `DECIMAL`, `BASE`) and pictured numeric output.
 - Deferred words (`DEFER`/`IS`) and execution-token literals (`'`, `[']`).
-- The v1 `CATCH`/`THROW` pair. v2 raises with `ABORT`/`?ABORT` and catches with
+- A `CATCH`/`THROW` pair. tfc raises with `ABORT`/`?ABORT` and catches with
   `RECOVER` instead (see Error handling).
-- Implicit numeric promotion; v2 requires explicit `>REAL`/`>INT`.
+- Implicit numeric promotion; tfc requires explicit `>REAL`/`>INT`.
 - The free-list allocator (`ALLOC`/`FREE`), object `COPY`/`DEEP-COPY`/`FREE`, and
   byte-heap `HERE`/`FILL`/`MOVE`.
 - Raw-memory records (`STRUCT`), vocabularies, the block editor, and file
@@ -916,7 +915,7 @@ questions still open in [V2-SPEC.md](V2-SPEC.md):
 
 ## Testing
 
-`make check` builds the binaries and runs the suites: the v1 torture suite
-against the frozen `tfc1`, the v2 engine smoke test through the gate against
-`tfc`, and the standalone type-checker suite. See `tests/torture2.fth` for a
-worked set of valid v2 phrases.
+`make check` builds the binaries and runs the suites: the engine smoke test
+through the gate against `tfc` (`tests/run2.sh`), the runtime-fault rollback
+tests (`tests/faults.sh`), and the standalone type-checker suite (`tctest`). See
+`tests/torture2.fth` for a worked set of valid phrases.
