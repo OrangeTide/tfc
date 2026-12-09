@@ -218,5 +218,14 @@ BOXX NEW 8 OVER .NM! NAME-OF 8 = T?
 1 2 < PICK-SHAPE 5 OVER .NM! .NM 5 = T?
 2 1 < PICK-SHAPE 6 OVER .NM! .NM 6 = T?
 
+\ introspection words pass the gate, are stack-neutral, and run without error
+WORDS DUP
+: SEE-ME DUP * ;
+SEE SEE-ME
+42 CONSTANT SEE-C
+SEE SEE-C
+VARIABLE DUMP-BUF
+DUMP-BUF 4 DUMP
+
 CR
 "V2-SMOKE-DONE" . CR

@@ -983,6 +983,11 @@ begin
   AddSig('CELLS', TEff(Stk(R, [TBase(btInt)]), Stk(R, [TBase(btInt)])));
   AddSig('CELL+', TEff(Stk(R, [TAddr(ea)]), Stk(R, [TAddr(ea)])));
 
+  (* DUMP shows a byte range at an address; SEE and WORDS are handled directly in
+     ComposeSeq because they parse a following name rather than take it from the
+     stack. All three are interactive introspection, neutral on the data stack. *)
+  AddSig('DUMP', TEff(Stk(R, [TAddr(ea), TBase(btInt)]), Stk(R, [])));
+
   (* data-space builders, used after CREATE: append a cell/byte or reserve. *)
   AddSig(',',  TEff(Stk(R, [TBase(btInt)]), Stk(R, [])));
   AddSig('C,', TEff(Stk(R, [TBase(btInt)]), Stk(R, [])));
@@ -2075,6 +2080,23 @@ begin
         AddUserSig(toks[i], NewEffect(Stk(Rp, []), Stk(Rp, [MkAddr(MkBase(btInt))])));
         Inc(i);
       end;
+    end
+    else if utok = 'SEE' then
+    begin
+      (* SEE <name>: decompile a word. The name is any dictionary word, not
+         necessarily a typed value, so consume it without checking. Neutral on
+         the stack. *)
+      Inc(i);
+      if i >= n then begin err := 'SEE missing name'; Exit(False); end;
+      Inc(i);
+    end
+    else if utok = 'WORDS' then
+    begin
+      (* WORDS lists the dictionary, with an optional name-prefix filter. The
+         runtime greedily reads the next token on the line as the prefix, so
+         consume one here too when a non-structural token follows. Neutral. *)
+      Inc(i);
+      if (i < n) and not InStops(UpperCase(toks[i]), stops) then Inc(i);
     end
     else if utok = 'DOES>' then
     begin err := 'DOES> outside a defining word'; Exit(False); end

@@ -91,6 +91,9 @@ covered by torture tests. See `tfc.md` for usage.
   address arithmetic on `+`/`-`.
 - `DEFER`/`IS` vectored execution.
 - `CREATE`/`DOES>` with the data-space commas `,` and `C,`.
+- Introspection for interactive development: `WORDS` (optional name-prefix
+  filter), `SEE` (decompile a colon word, describe other kinds), and `DUMP`.
+  All three pass the v2 type gate as stack-neutral words.
 
 ## Shipped: command-line handling
 

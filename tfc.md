@@ -511,6 +511,45 @@ THE-ANSWER .                          \ 42
 2 SCORES @ .                          \ 99
 ```
 
+## Introspection
+
+Three words inspect the dictionary and memory for interactive development. They
+pass through the type gate but are neutral on the data stack, so they do not
+compose into typed phrases the way ordinary words do.
+
+`WORDS` lists the dictionary, newest first, grouped by word list. A name prefix
+after it restricts the listing to words that start with that prefix.
+
+```
+WORDS                 \ every word
+WORDS SW              \ only words starting with SW
+```
+
+`SEE <name>` shows how a word is built. A colon definition is decompiled to an
+indexed listing of its body, one cell per line, with each literal, call, and
+branch target shown. A branch prints the cell index it jumps to. Other kinds of
+word report their nature and current value.
+
+```
+: SQUARE DUP * ;
+SEE SQUARE
+: SQUARE
+     0: DUP
+     1: *
+;
+
+5 CONSTANT FIVE
+SEE FIVE              \ FIVE is a CONSTANT = 5
+```
+
+`DUMP ( (Addr a) Int -- )` prints a byte range as a hex-and-ASCII grid, starting
+at the address and running for the given count.
+
+```
+VARIABLE COUNTER
+COUNTER 4 DUMP
+```
+
 ## Objects
 
 An object is a first-class handle on the stack, held in a value-cell store, so a

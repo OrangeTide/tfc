@@ -424,6 +424,14 @@ begin
   Ok('mem-value',  '0 VALUE CT  5 TO CT  CT', '( R -- R Int )');
   Ok('mem-value-use','0 VALUE CT  CT 1 + TO CT', '( R -- R )');
 
+  (* introspection words: stack-neutral, SEE and WORDS parse a following name *)
+  Ok('intro-words', 'WORDS',                '( R -- R )');
+  Ok('intro-words-pfx','WORDS DUP',         '( R -- R )');
+  Ok('intro-see',  ': F DUP ;  SEE F',      '( R -- R )');
+  Ok('intro-dump', 'VARIABLE V  V 4 DUMP',  '( R -- R )');
+  Bad('intro-see-noname', 'SEE');
+  Bad('intro-dump-badaddr', '1 2 DUMP');
+
   (* compound-type annotations (Stage 0): a signature can name ( Addr T ), so an
      address-passing word can be annotated, concretely or polymorphically *)
   Ok('ann-addr-conc',': FETCH ( ( Addr Int ) -- Int ) @ ;  VARIABLE V  7 V !  V FETCH',

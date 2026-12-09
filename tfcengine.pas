@@ -5938,6 +5938,136 @@ begin
   else Result := -1;
 end;
 
+(* --- SEE: decompile or describe a word, for interactive development --- *)
+
+(* Render a colon word body as an indexed cell listing. Branch targets are shown
+   as the cell index they jump to, so a reader can follow the control flow. The
+   layout mirrors the image serializer's walk in WrColonBody. *)
+procedure SeeColon(w: PWord);
+var
+  body: PPWord;
+  cell, opnd: PWord;
+  j, idx: Integer;
+  pv: PForthValue;
+  owner: PWord;
+  tag: ShortString;
+begin
+  body := PPWord(w^.Param);
+  WriteLn(EngineOut, ': ', w^.Name);
+  j := 0;
+  while j < w^.BodyLen do
+  begin
+    cell := PPWord(PByte(body) + j * SizeOf(PWord))^;
+    (* a trailing EXIT is the implicit end of the body: show it as the final ; *)
+    if (cell = pExit) and (j = w^.BodyLen - 1) then begin Inc(j); Break; end;
+    Write(EngineOut, '  ', j:4, ': ');
+    if cell = pLit then
+    begin
+      pv := PForthValue(PPWord(PByte(body) + (j + 1) * SizeOf(PWord))^);
+      if pv^.VType = ftString then
+        WriteLn(EngineOut, '"', ValueToString(pv^), '"')
+      else
+        WriteLn(EngineOut, ValueToString(pv^));
+      Inc(j, 2);
+    end
+    else if cell = pStoreToValue then
+    begin
+      pv := PForthValue(PPWord(PByte(body) + (j + 1) * SizeOf(PWord))^);
+      owner := FindValueCellOwner(pv);
+      if owner <> nil then WriteLn(EngineOut, 'TO ', owner^.Name)
+      else WriteLn(EngineOut, 'TO <?>');
+      Inc(j, 2);
+    end
+    else if (cell = pBranch) or (cell = p0Branch) or (cell = pLoop) then
+    begin
+      opnd := PPWord(PByte(body) + (j + 1) * SizeOf(PWord))^;
+      idx := (PByte(opnd) - PByte(body)) div SizeOf(PWord);
+      if cell = pBranch then tag := 'branch'
+      else if cell = p0Branch then tag := '0branch'
+      else tag := 'loop';
+      WriteLn(EngineOut, '<', tag, ' -> ', idx, '>');
+      Inc(j, 2);
+    end
+    else if cell = pEnterLocals then
+    begin
+      opnd := PPWord(PByte(body) + (j + 1) * SizeOf(PWord))^;
+      WriteLn(EngineOut, '<enter-locals ', PtrInt(opnd), '>');
+      Inc(j, 2);
+    end
+    else if cell = pPushLocal then
+    begin
+      opnd := PPWord(PByte(body) + (j + 1) * SizeOf(PWord))^;
+      WriteLn(EngineOut, '<local ', PtrInt(opnd), '>');
+      Inc(j, 2);
+    end
+    else if (cell = pRunImm) or (cell = pCompWord) then
+    begin
+      opnd := PPWord(PByte(body) + (j + 1) * SizeOf(PWord))^;
+      WriteLn(EngineOut, 'POSTPONE ', opnd^.Name);
+      Inc(j, 2);
+    end
+    else
+    begin
+      WriteLn(EngineOut, cell^.Name);
+      Inc(j);
+    end;
+  end;
+  if w^.IsImmediate then WriteLn(EngineOut, ';  \ immediate')
+  else WriteLn(EngineOut, ';');
+end;
+
+procedure OpSee; (* SEE <name> ( -- )  decompile or describe the named word *)
+var
+  nm: ShortString;
+  w: PWord;
+  pv: PForthValue;
+begin
+  nm := NextRawToken;
+  if nm = '' then raise Exception.Create('SEE: expected a word name');
+  w := FindWord(nm);
+  if w = nil then raise Exception.Create('SEE: word not found: ' + nm);
+
+  if w^.Code = TWordProc(@OpDoCol) then
+    SeeColon(w)
+  else if w^.Code = TWordProc(@OpDoesRuntime) then
+    WriteLn(EngineOut, w^.Name, ' is a CREATE ... DOES> word (data at $',
+      IntToHex(PCreateData(w^.Param)^.DataAddr, 4), ')')
+  else
+    case WordKind(w) of
+      WK_CONST:
+        begin
+          pv := PForthValue(w^.Param);
+          WriteLn(EngineOut, w^.Name, ' is a CONSTANT = ', ValueToString(pv^));
+        end;
+      WK_VALUE:
+        begin
+          pv := PForthValue(w^.Param);
+          WriteLn(EngineOut, w^.Name, ' is a VALUE = ', ValueToString(pv^));
+        end;
+      WK_DEFER:
+        begin
+          pv := PForthValue(w^.Param);
+          if pv^.CodeAddr = nil then
+            WriteLn(EngineOut, w^.Name, ' is a DEFER word (unset)')
+          else
+            WriteLn(EngineOut, w^.Name, ' is a DEFER word -> ',
+              PWord(pv^.CodeAddr)^.Name);
+        end;
+      WK_VAR:
+        WriteLn(EngineOut, w^.Name, ' is a VARIABLE (data at $',
+          IntToHex(Integer(PtrUInt(w^.Param)), 4), ')');
+      WK_CREATE:
+        WriteLn(EngineOut, w^.Name, ' is a CREATE word (data at $',
+          IntToHex(PCreateData(w^.Param)^.DataAddr, 4), ')');
+    else
+      begin
+        Write(EngineOut, w^.Name, ' is a primitive (built-in)');
+        if w^.IsImmediate then Write(EngineOut, ' [immediate]');
+        WriteLn(EngineOut);
+      end;
+    end;
+end;
+
 (* --- the user-delta fingerprint for build-locking --- *)
 
 function BaseFingerprint: Integer;
@@ -6528,6 +6658,7 @@ begin
   AddWord('INSPECT-RSTACK', @OpInspectReturnStack);
   AddWord('WORDS', @OpWords);
   AddWord('VLIST', @OpWords);
+  AddWord('SEE', @OpSee);
   AddWord('DUMP', @OpDump);
   AddWord('.HEAP', @OpDump);
 
