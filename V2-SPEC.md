@@ -1051,6 +1051,23 @@ Progress:
   (`sub-branch`, `sub-branch-sib` accepted; `sub-branch-child`,
   `sub-branch-unrel` rejected) and a `PICK-SHAPE` runtime line in
   `tests/torture2.fth`.
+- **`>BODY` added to the engine; execution-token typing deferred.**
+  `>BODY ( xt -- addr )` converts an execution token to the byte-heap data-field
+  address of a `CREATE`, `VARIABLE`, `BUFFER:`, or `DOES>` word, so
+  `' SOMEVAR >BODY n DUMP` can inspect a word's data. It is in the live engine
+  but outside the typed core, so v2 source cannot reach it yet: the
+  token-producing words `'` and `[']` are not typed, and the gate rejects them
+  (and `>BODY`) as unknown words. Typing them is the deferred piece. An execution
+  token would carry the referenced word's stack effect as its type, the same
+  shape a quotation literal already has, so a typed `'` would push a
+  quotation-typed value that the existing typed `EXECUTE ( R (R -- S) -- S )`
+  runs directly. `>BODY` would then need its own signature, a `( xt -- (Addr Int) )`
+  restricted to words that have a data field. That restriction is a property the
+  current term language does not carry, so it needs either a dedicated term kind
+  or a conservative `(Addr Int)` result. Until the token words are typed, `>BODY`
+  is reachable only through the host API and baked libraries. The introspection
+  words `WORDS`, `SEE`, and `DUMP` are typed and reachable now; only the
+  xt-producing path is pending.
 
 ### Incremental re-check of the accepted context (done)
 
