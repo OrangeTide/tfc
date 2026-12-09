@@ -483,6 +483,24 @@ begin
   Ok('pic-hold',    '5 <# #S 46 HOLD #>', '( R -- R String )');
   Ok('pic-signed',  '-42 DUP ABS <# #S SWAP SIGN #>', '( R -- R String )');
   Bad('pic-result-str','255 <# #S #> 1 +');  (* #> yields a String, not an Int *)
+
+  (* --- execution tokens: ' ['] EXECUTE DEFER IS >BODY --- *)
+  (* ' name pushes a quotation carrying the word's effect; EXECUTE runs it *)
+  Ok('tick-exec',   '5 '' DUP EXECUTE', '( R -- R Int Int )');
+  Ok('tick-poly',   '1 2 '' SWAP EXECUTE', '( R -- R Int Int )');
+  Ok('bracket-exec','5 ['']  DUP EXECUTE', '( R -- R Int Int )');
+  (* DEFER declares an effect; IS checks the assigned token; the call uses it *)
+  Ok('defer-is',
+     'DEFER G ( Int -- Int )  : I1 ( Int -- Int ) 1 + ;  '' I1 IS G  5 G',
+     '( R -- R Int )');
+  Bad('defer-noann', 'DEFER H');             (* required effect annotation missing *)
+  Bad('is-mismatch',
+      'DEFER G2 ( Int -- Int )  : S2 ( String -- Int ) STRLEN ;  '' S2 IS G2');
+  Bad('tick-literal', ''' 5');               (* ' needs a word name, not a literal *)
+  Bad('tick-unknown', ''' NOSUCH');          (* unknown word *)
+  (* >BODY takes an execution token and yields the (Addr Int) data field *)
+  Ok('tobody',      'VARIABLE V  '' V >BODY', '( R -- R (Addr Int) )');
+  Ok('tobody-fetch','VARIABLE V  '' V >BODY @', '( R -- R Int )');
   (* quotation types in annotations: a nested effect, element names shared with
      the enclosing annotation, each quotation on its own row. The effect checked
      is the whole program's, so each case uses the annotated word. *)

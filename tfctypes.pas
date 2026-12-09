@@ -1865,6 +1865,10 @@ begin
   Result := ComposeEffect(run, inst, err);
 end;
 
+(* Defined below; ComposeSeq needs it for the DEFER effect annotation. *)
+function ParseAnnotation(const toks: array of ShortString; n: Integer;
+  var i: Integer; out eff: PEffect; out err: AnsiString): Boolean; forward;
+
 (* Compose a sequence of tokens into run, handling literals, words, and the
    control-flow constructs, until a token in stops is seen at this level (its
    name is returned in stopTok, with i left pointing at it) or the tokens run
@@ -1883,6 +1887,7 @@ var
   joinedOut: TStackType; stoErr: AnsiString;
   pickV: Int64; pickCode, pickN, pd: Integer;
   curStk, newStk: TStackType; pickTops: TTermArr;
+  xtEff: PEffect; xtName: ShortString;
 begin
   stopTok := ''; err := '';
   while i < n do
@@ -2018,6 +2023,36 @@ begin
       if not UnifyStack(rest, qeff^.Inp) then
       begin err := 'EXECUTE quotation input does not match the stack: ' + UnifyErr; Exit(False); end;
       run^.Outp := qeff^.Outp;
+    end
+    else if (utok = '''') or (utok = '['']') then
+    begin
+      (* ` ' name ` and ` ['] name ` push the named word's execution token, typed
+         as a quotation carrying that word's stack effect, so EXECUTE runs it the
+         same way it runs a `[: ;]` literal. The name must be a known word (not a
+         literal). *)
+      Inc(i);
+      if i >= n then begin err := utok + ' requires a word name'; Exit(False); end;
+      xtName := toks[i];
+      if IsIntLiteral(xtName) or IsRealLiteral(xtName) or IsStringLiteral(xtName) then
+      begin err := utok + ' needs a word name, not a literal: ' + xtName; Exit(False); end;
+      if not SigInstance(xtName, defName, defSig, xtEff, err) then Exit(False);
+      Rp := FreshRow;
+      pushE := NewEffect(Stk(Rp, []), Stk(Rp, [MkQuot(xtEff)]));
+      if not ComposeEffect(run, pushE, err) then Exit(False);
+      Inc(i);
+    end
+    else if utok = '>BODY' then
+    begin
+      (* ( xt -- (Addr Int) ): the data-field address of a CREATE/VARIABLE word.
+         The checker accepts any execution token (a quotation-typed value); the
+         engine raises at run time if the word has no data field. The address is
+         an Int cell, matching how VARIABLE and CREATE data are typed. *)
+      Inc(i);
+      EnsureTop(run^.Outp, top, rest);
+      qeff := NewEffect(Stk(FreshRow, []), Stk(FreshRow, []));
+      if not UnifyTerm(top, MkQuot(qeff)) then
+      begin err := '>BODY needs an execution token: ' + UnifyErr; Exit(False); end;
+      run^.Outp := PushElem(rest, MkAddr(MkBase(btInt)));
     end
     else if utok = 'RECOVER' then
     begin
@@ -2177,6 +2212,35 @@ begin
       (* the name later pushes its address; a variable holds one cell (Int) *)
       Rp := FreshRow;
       AddUserSig(toks[i], NewEffect(Stk(Rp, []), Stk(Rp, [MkAddr(MkBase(btInt))])));
+      Inc(i);
+    end
+    else if utok = 'DEFER' then
+    begin
+      (* `DEFER name ( in -- out )` declares a deferred word with a required
+         stack effect. A call site types against that effect; IS checks that the
+         assigned token has it. The effect rides in a `( ... )` the engine skips
+         as a comment, so no runtime change is needed. *)
+      Inc(i);
+      if i >= n then begin err := 'DEFER missing name'; Exit(False); end;
+      xtName := toks[i];
+      Inc(i);
+      if (i >= n) or (toks[i] <> '(') then
+      begin err := 'DEFER ' + xtName + ' requires a stack-effect annotation, e.g. ( a -- b )'; Exit(False); end;
+      if not ParseAnnotation(toks, n, i, xtEff, err) then Exit(False);
+      AddUserSig(xtName, xtEff);
+    end
+    else if utok = 'IS' then
+    begin
+      (* `IS name ( xt -- )` points a deferred word at an execution token; the
+         token's effect must match the word's declared effect. *)
+      Inc(i);
+      if i >= n then begin err := 'IS requires a word name'; Exit(False); end;
+      xtName := toks[i];
+      if not SigInstance(xtName, defName, defSig, xtEff, err) then Exit(False);
+      EnsureTop(run^.Outp, top, rest);
+      if not UnifyTerm(top, MkQuot(xtEff)) then
+      begin err := 'IS ' + xtName + ': the token does not match its declared effect: ' + UnifyErr; Exit(False); end;
+      run^.Outp := rest;
       Inc(i);
     end
     else if utok = 'BUFFER:' then

@@ -24,14 +24,14 @@ visible without re-reading all of it.
   core user-delta image (colon words, CONSTANT, VALUE, DEFER, VARIABLE, BUFFER:,
   plain CREATE data, and the byte heap) works. Finish these only if a full
   live-state image is wanted.
-- **A host `[']`.** Compiles a fixed xt into a definition. `DEFER`/`IS` and
-  quotations cover the need now, so this is a small, separate addition.
 - **v2 roadmap.** The deferred and optional v2 items are tracked in `V2-SPEC.md`,
   with design notes recording which are closed as not worth the churn. Still
   genuinely open there: container Stage 2 (user-declarable parametric type
-  constructors) and growing the typed core to words the gate still rejects
-  (`DEFER`/`IS`, the execution-token words, and the like). Number bases and
-  formatted/pictured output are now in the typed core. Closed with rationale:
+  constructors) and growing the typed core to the words the gate still rejects
+  (the free-list allocator and object `COPY`/`FREE`, `STRUCT`, vocabularies, the
+  block editor, `INCLUDE`, `SAVE-IMAGE`/`LOAD-IMAGE`). Now in the typed core:
+  number bases and formatted/pictured output, and the execution-token group
+  (`'`, `[']`, `EXECUTE` on an xt, `DEFER`/`IS`, `>BODY`). Closed with rationale:
   typed globals, the memory
   and address refinements, the `ftBool`/`ftDouble` cleanups (the one real gap,
   out-of-range integer literals, is fixed), and subtyping through a type variable.

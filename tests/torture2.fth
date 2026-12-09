@@ -234,6 +234,17 @@ HEX $1F #31 = T? DECIMAL        \ setters stack-neutral; prefixes override base
 255 <# #S #> "255" = T?         \ pictured: value to string
 -42 DUP ABS <# #S SWAP SIGN #> "-42" = T?
 
+\ execution tokens: tick, EXECUTE, DEFER/IS, >BODY
+5 ' DUP EXECUTE = T?                    \ ' pushes an xt; EXECUTE runs it
+: INC1 ( Int -- Int ) 1 + ;
+DEFER GREET ( Int -- Int )
+' INC1 IS GREET
+4 GREET 5 = T?                          \ GREET now behaves as INC1
+: SETUP-GREET ['] INC1 IS GREET ;       \ ['] is the compiled tick
+SETUP-GREET  9 GREET 10 = T?
+VARIABLE XV  7 XV !
+' XV >BODY @ 7 = T?                      \ >BODY gives the data-field address
+
 \ introspection words pass the gate, are stack-neutral, and run without error
 WORDS DUP
 : SEE-ME DUP * ;

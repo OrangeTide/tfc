@@ -416,6 +416,43 @@ contract can be written out rather than left to inference.
 A quotation gets its own return stack and must leave it balanced. It may contain
 control flow and may read an enclosing local while that frame is live.
 
+## Execution tokens
+
+`' name` (and `['] name` for the compiled form inside a definition) pushes the
+named word's execution token. An xt is typed exactly like a quotation, carrying
+that word's stack effect, so `EXECUTE` runs it the same way:
+
+```
+5 ' DUP EXECUTE . .      \ 5 5
+```
+
+`DEFER name ( in -- out )` declares a word whose behavior is set later. The
+stack-effect annotation is required, because a call site is checked against it;
+it is written as an ordinary `( ... )` group. `IS name ( xt -- )` points the
+deferred word at a token, which must have the declared effect:
+
+```
+DEFER GREET ( Int -- Int )
+: INC ( Int -- Int ) 1 + ;
+' INC IS GREET
+4 GREET .                \ 5
+```
+
+An xt whose effect does not match is rejected at `IS`. A `DEFER` without an
+annotation is rejected, as is `'` applied to a literal or an unknown word.
+
+`>BODY ( xt -- (Addr Int) )` returns the data-field address of a word made by
+`CREATE` or `VARIABLE`, so its storage can be read or written through the
+address words:
+
+```
+VARIABLE V  7 V !
+' V >BODY @ .            \ 7
+```
+
+The checker accepts any xt as `>BODY`'s input; if the word has no data field the
+engine raises at run time rather than returning a bad address.
+
 ## Return stack
 
 `>R` moves the data-stack top to the return stack, `R>` moves it back, and `R@`
@@ -939,7 +976,6 @@ Several engine features are not part of the typed core, so they are not
 reachable from typed source. Some exist in the engine and await typing; some are
 design questions still open in [V2-SPEC.md](V2-SPEC.md):
 
-- Deferred words (`DEFER`/`IS`) and execution-token literals (`'`, `[']`).
 - A `CATCH`/`THROW` pair. tfc raises with `ABORT`/`?ABORT` and catches with
   `RECOVER` instead (see Error handling).
 - Implicit numeric promotion; tfc requires explicit `>REAL`/`>INT`.
