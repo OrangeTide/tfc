@@ -6068,6 +6068,28 @@ begin
     end;
 end;
 
+procedure OpToBody; (* >BODY ( xt -- addr )  data-field address of a CREATE/VARIABLE word *)
+var
+  v: TForthValue;
+  w: PWord;
+begin
+  v := PopD;
+  if v.VType <> ftCodeAddr then
+  begin
+    FreeValue(v);
+    raise Exception.Create('>BODY requires an execution token');
+  end;
+  w := PWord(v.CodeAddr);
+  if w = nil then raise Exception.Create('>BODY: null execution token');
+  if w^.Code = TWordProc(@OpVarRuntime) then
+    PushD(MakeDataAddr(Integer(PtrUInt(w^.Param))))
+  else if (w^.Code = TWordProc(@OpCreateRuntime)) or
+          (w^.Code = TWordProc(@OpDoesRuntime)) then
+    PushD(MakeDataAddr(PCreateData(w^.Param)^.DataAddr))
+  else
+    raise Exception.Create('>BODY: ' + w^.Name + ' has no data field');
+end;
+
 (* --- the user-delta fingerprint for build-locking --- *)
 
 function BaseFingerprint: Integer;
@@ -6604,6 +6626,7 @@ begin
   AddWord('''', @OpTick);
   AddWord('['']', @OpBracketTick, True);
   AddWord('EXECUTE', @OpExecute);
+  AddWord('>BODY', @OpToBody);
 
   (* Vocabularies *)
   AddWord('WORDLIST', @OpWordList);
