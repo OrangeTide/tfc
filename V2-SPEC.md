@@ -869,6 +869,15 @@ Progress:
   behaviors (the `SAVE-IMAGE`/`LOAD-IMAGE` image round-trip, object `FREE`
   use-after-free, and unset-`DEFER` rejection). Those words get v2 tests if and
   when they enter the typed core, the same as any other not-yet-typed word.
+- **Number base and formatted output added to the typed core.** `BASE` (a one-
+  cell `(Addr Int)` variable), the setters `DECIMAL`/`HEX`/`BINARY`/`OCTAL`
+  (stack-neutral), `.R`/`U.R`, and the pictured idiom `<# # #S HOLD SIGN #>`
+  (the value threads across `<#`; `#>` leaves the `String`) are core signatures.
+  The checker's literal recognizer gained the base-explicit `#`/`$`/`%` prefixes,
+  which fix the radix statically; a bare non-decimal literal stays untypeable
+  because the input radix is a runtime value. The selector dispatch now yields a
+  `.`-prefixed token to a real core word (`.R`) when one exists, since object
+  selectors live in a type's method table rather than the signature table.
 
 ### Incremental re-check of the accepted context (done)
 

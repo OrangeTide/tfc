@@ -998,6 +998,29 @@ begin
   AddSig('I',  TEff(Stk(R, []), Stk(R, [TBase(btInt)])));
   AddSig('J',  TEff(Stk(R, []), Stk(R, [TBase(btInt)])));
 
+  (* Number base. BASE is the radix variable (one Int cell); the setters are
+     stack-neutral. `.R`/`U.R` print an Int right-justified in a field width.
+     Input radix is a runtime value, so a bare non-decimal literal cannot be
+     typed; use the base-explicit `#`/`$`/`%` prefixes, recognized as Int
+     literals. *)
+  AddSig('BASE',    TEff(Stk(R, []), Stk(R, [TAddr(TBase(btInt))])));
+  AddSig('DECIMAL', TEff(Stk(R, []), Stk(R, [])));
+  AddSig('HEX',     TEff(Stk(R, []), Stk(R, [])));
+  AddSig('BINARY',  TEff(Stk(R, []), Stk(R, [])));
+  AddSig('OCTAL',   TEff(Stk(R, []), Stk(R, [])));
+  AddSig('.R',  TEff(Stk(R, [TBase(btInt), TBase(btInt)]), Stk(R, [])));
+  AddSig('U.R', TEff(Stk(R, [TBase(btInt), TBase(btInt)]), Stk(R, [])));
+
+  (* Pictured numeric output, a closed idiom: the value to convert sits on the
+     stack across `<#`; `#` and `#S` consume digits from it; `HOLD` and `SIGN`
+     take a char/sign from the top; `#>` ends and leaves the finished String. *)
+  AddSig('<#',  TEff(Stk(R, []), Stk(R, [])));
+  AddSig('#',   TEff(Stk(R, [TBase(btInt)]), Stk(R, [TBase(btInt)])));
+  AddSig('#S',  TEff(Stk(R, [TBase(btInt)]), Stk(R, [TBase(btInt)])));
+  AddSig('HOLD',TEff(Stk(R, [TBase(btInt)]), Stk(R, [])));
+  AddSig('SIGN',TEff(Stk(R, [TBase(btInt)]), Stk(R, [])));
+  AddSig('#>',  TEff(Stk(R, [TBase(btInt)]), Stk(R, [TBase(btString)])));
+
   (* Generic growable vector, parametric over its element type. The element is a
      checker-only parameter, erased to a value cell at run time, so one runtime
      serves every element type (Stage 1 of the container framework). VEC-SET and
@@ -1351,6 +1374,48 @@ begin
   Result := (code = 0) and (v >= Low(Integer)) and (v <= High(Integer));
 end;
 
+(* A base-explicit integer literal: a `#`/`$`/`%` prefix fixes the radix
+   (decimal, hex, binary) regardless of the runtime BASE, with an optional sign
+   before or after the prefix. Only the prefixed form is typeable, because a bare
+   non-decimal literal depends on the input radix, which is a runtime value. The
+   value is returned so the 32-bit range can be checked. Mirrors the engine's
+   TryParseIntInBase for the prefixed case. *)
+function BasePrefixInt(const tok: ShortString; out v: Int64): Boolean;
+var i, start, d, eff: Integer; neg: Boolean; acc: Int64; c: Char;
+begin
+  Result := False;
+  if tok = '' then Exit;
+  start := 1; neg := False;
+  if (tok[start] = '-') or (tok[start] = '+') then
+  begin neg := tok[start] = '-'; Inc(start); end;
+  if start > Length(tok) then Exit;
+  case tok[start] of
+    '#': eff := 10;
+    '$': eff := 16;
+    '%': eff := 2;
+  else Exit;   (* no base prefix: not a typeable base-explicit literal *)
+  end;
+  Inc(start);
+  if (start <= Length(tok)) and ((tok[start] = '-') or (tok[start] = '+')) then
+  begin
+    if neg then Exit;                 (* sign given twice *)
+    neg := tok[start] = '-'; Inc(start);
+  end;
+  if start > Length(tok) then Exit;   (* nothing but a sign and the prefix *)
+  acc := 0;
+  for i := start to Length(tok) do
+  begin
+    c := UpCase(tok[i]);
+    if (c >= '0') and (c <= '9') then d := Ord(c) - Ord('0')
+    else if (c >= 'A') and (c <= 'Z') then d := Ord(c) - Ord('A') + 10
+    else Exit;
+    if d >= eff then Exit;
+    acc := acc * eff + d;
+  end;
+  if neg then acc := -acc;
+  v := acc; Result := True;
+end;
+
 (* A real literal has digits with a decimal point or an exponent, e.g. 2.0,
    -3.5, 1e9, .5. A bare integer is handled by IsIntLiteral, not here. *)
 function IsRealLiteral(const tok: ShortString): Boolean;
@@ -1509,12 +1574,18 @@ end;
    declared defSig is the error the spec requires. *)
 function SigInstance(const tok, defName: ShortString; defSig: PEffect;
   out inst: PEffect; out err: AnsiString): Boolean;
-var sig: PEffect; lt: PTerm; Rp: Integer;
+var sig: PEffect; lt: PTerm; Rp: Integer; pv: Int64;
 begin
   err := '';
   if IsIntLiteral(tok) then
   begin
     if not IntLiteralInRange(tok) then
+    begin err := 'integer literal out of 32-bit range: ' + tok; Exit(False); end;
+    inst := IntLiteralSig; Exit(True);
+  end;
+  if BasePrefixInt(tok, pv) then
+  begin
+    if (pv < Low(Integer)) or (pv > High(Integer)) then
     begin err := 'integer literal out of 32-bit range: ' + tok; Exit(False); end;
     inst := IntLiteralSig; Exit(True);
   end;
@@ -2236,8 +2307,12 @@ begin
       if not ComposeEffect(run, Instantiate(initEff), err) then Exit(False);
       Inc(i);
     end
-    else if (Length(toks[i]) >= 2) and (toks[i][1] = '.') and not IsRealLiteral(toks[i]) then
+    else if (Length(toks[i]) >= 2) and (toks[i][1] = '.') and not IsRealLiteral(toks[i])
+            and (LookupSig(toks[i]) = nil) then
     begin
+      (* A `.`-prefixed token is an object selector unless it is a known core or
+         user word (e.g. `.R`); selectors live in a type's method table, never in
+         the signature table, so a non-nil LookupSig means a real word. *)
       if not ComposeSelector(run, toks[i], err) then Exit(False);
       Inc(i);
     end

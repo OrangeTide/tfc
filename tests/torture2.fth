@@ -184,25 +184,25 @@ LAST-ERR "zero divisor" = T?
 OBJECT POINT FIELD .X ( Int ) FIELD .Y ( Int ) END-OBJECT
 M: POINT .area { self } self .X self .Y * ;
 POINT NEW 3 OVER .X! 4 OVER .Y! DUP .area 12 = T? DROP
-OBJECT CIRCLE FIELD .R ( Int ) END-OBJECT
-M: CIRCLE .init { r self } r self .R! self ;
-5 CIRCLE NEW .R 5 = T?
+OBJECT CIRCLE FIELD .RAD ( Int ) END-OBJECT
+M: CIRCLE .init { r self } r self .RAD! self ;
+5 CIRCLE NEW .RAD 5 = T?
 OBJECT POINT3 EXTENDS POINT FIELD .Z ( Int ) END-OBJECT
 POINT3 NEW 7 OVER .Y! DUP .Y 7 = T? DROP
 POINT3 NEW 9 OVER .Z! .Z 9 = T?
 
 \ self-return re-typing: an inherited Self-returning .init yields the child, so
 \ a child-only field is reachable on the result of NEW
-OBJECT BASE FIELD .A ( Int ) END-OBJECT
-M: BASE .init { v self } v self .A! self ;
-OBJECT SUB EXTENDS BASE FIELD .B ( Int ) END-OBJECT
+OBJECT PARENT FIELD .A ( Int ) END-OBJECT
+M: PARENT .init { v self } v self .A! self ;
+OBJECT SUB EXTENDS PARENT FIELD .B ( Int ) END-OBJECT
 5 SUB NEW 9 OVER .B! DUP .A 5 = T? .B 9 = T?
 
 \ SUPER: a child .init chains to the parent's .init, then sets its own field
 M: SUB .init { v self } v self SUPER .init 7 SWAP .B! self ;
 5 SUB NEW DUP .A 5 = T? .B 7 = T?
 \ SUPER bypasses the override and calls the parent method (no self-recursion)
-M: BASE .val { self } self .A 1 + ;
+M: PARENT .val { self } self .A 1 + ;
 M: SUB .val { self } self SUPER .val 100 + ;
 SUB NEW 10 OVER .A! DUP .val 111 = T? DROP
 
@@ -223,6 +223,16 @@ BOXX NEW 8 OVER .NM! NAME-OF 8 = T?
 10 20 1 PICK 10 = T? 20 = T? 10 = T?   \ 1 PICK is OVER: 10 20 10
 10 20 1 ROLL 10 = T? 20 = T?           \ 1 ROLL is SWAP: 20 10
 10 20 30 2 ROLL 10 = T? 30 = T? 20 = T? \ 2 ROLL is ROT: 20 30 10
+
+\ number base: setters, BASE variable, prefix literals, formatted output
+BASE @ 10 = T?                  \ default base is decimal
+$FF 255 = T?                    \ hex prefix literal
+%1010 10 = T?                   \ binary prefix literal
+#99 99 = T?                     \ decimal prefix literal
+$-10 -16 = T?                   \ sign after prefix
+HEX $1F #31 = T? DECIMAL        \ setters stack-neutral; prefixes override base
+255 <# #S #> "255" = T?         \ pictured: value to string
+-42 DUP ABS <# #S SWAP SIGN #> "-42" = T?
 
 \ introspection words pass the gate, are stack-neutral, and run without error
 WORDS DUP

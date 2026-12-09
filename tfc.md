@@ -242,6 +242,44 @@ CR   ( -- )        print a newline
 it prints the string with no trailing space, so it is the tfc equivalent of
 Forth's `."`. There is no `."` parsing word; write `"ccc" TYPE`.
 
+## Number base
+
+The radix for integer input and output lives in the `BASE` variable (2 to 36).
+`DECIMAL` `HEX` `BINARY` `OCTAL` set it; `.`, `.R`, `U.R`, `>STR`, and literal
+reading all honor it. `>REAL` and real printing stay decimal.
+
+```
+BASE ( -- (Addr Int) )   the radix variable, one cell
+DECIMAL ( -- )           HEX ( -- )  BINARY ( -- )  OCTAL ( -- )
+.R  ( n width -- )        print a signed Int right-justified in a field
+U.R ( u width -- )        the unsigned form
+```
+
+The input radix is a runtime value, so the checker cannot type a bare
+non-decimal literal such as `FF`; it is read as an unknown word. Write a
+base-explicit prefix instead, which fixes the radix for that one number
+regardless of `BASE`: `#` decimal, `$` hex, `%` binary, with the sign before or
+after the prefix.
+
+```
+$FF .        \ 255
+%1010 .      \ 10
+#99 .        \ 99
+$-1A .       \ -26
+```
+
+Pictured numeric output builds a string digit by digit, honoring `BASE`. The
+value to convert sits on the stack across `<#`; `#` emits one digit and `#S` the
+rest; `HOLD` inserts a character and `SIGN` a leading `-` for a negative
+operand; `#>` ends the conversion and leaves the finished `String`.
+
+```
+<#  ( -- )            #  ( n -- n' )        #S ( n -- 0 )
+HOLD ( char -- )      SIGN ( n -- )         #> ( n -- String )
+
+-42 DUP ABS <# #S SWAP SIGN #> TYPE   \ -42
+```
+
 ## Defining words
 
 ```
@@ -619,10 +657,10 @@ the receiver so it returns the new object.
 
 ```
 OBJECT CIRCLE
-  FIELD .R ( Int )
+  FIELD .RAD ( Int )
 END-OBJECT
-M: CIRCLE .init { r self } r self .R! self ;
-M: CIRCLE .area { self } self .R self .R * ;
+M: CIRCLE .init { r self } r self .RAD! self ;
+M: CIRCLE .area { self } self .RAD self .RAD * ;
 5 CIRCLE NEW .area .      \ 25
 ```
 
@@ -648,11 +686,11 @@ type it was defined on. So an inherited `Self`-returning `.init` yields the
 child, and child-only selectors stay usable on the result:
 
 ```
-OBJECT BASE
+OBJECT PARENT
   FIELD .A ( Int )
 END-OBJECT
-M: BASE .init { v self } v self .A! self ;
-OBJECT SUB EXTENDS BASE
+M: PARENT .init { v self } v self .A! self ;
+OBJECT SUB EXTENDS PARENT
   FIELD .B ( Int )
 END-OBJECT
 5 SUB NEW 9 OVER .B! DUP .A . .B .   \ 5 9  (.A set by the inherited .init)
@@ -901,7 +939,6 @@ Several engine features are not part of the typed core, so they are not
 reachable from typed source. Some exist in the engine and await typing; some are
 design questions still open in [V2-SPEC.md](V2-SPEC.md):
 
-- Number base control (`HEX`, `DECIMAL`, `BASE`) and pictured numeric output.
 - Deferred words (`DEFER`/`IS`) and execution-token literals (`'`, `[']`).
 - A `CATCH`/`THROW` pair. tfc raises with `ABORT`/`?ABORT` and catches with
   `RECOVER` instead (see Error handling).

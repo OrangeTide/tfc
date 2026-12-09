@@ -461,6 +461,28 @@ begin
   Bad('cell-fetch-real',': FR ( ( Addr Real ) -- Real ) @ ;');
   Ok('cell-store-addr',': SA ( ( Addr Int ) ( Addr ( Addr Int ) ) -- ) ! ;',
                      '( R -- R )');
+
+  (* --- number base and formatted/pictured output --- *)
+  Ok('base-var',    'BASE',       '( R -- R (Addr Int) )');
+  Ok('base-fetch',  'BASE @',     '( R -- R Int )');
+  Ok('hex-neutral', 'HEX',        '( R -- R )');
+  Ok('decimal-neutral','DECIMAL', '( R -- R )');
+  Ok('dotr',        '.R',         '( R Int Int -- R )');
+  Ok('udotr',       'U.R',        '( R Int Int -- R )');
+  (* base-explicit prefix literals are Int; a bare non-decimal literal is not *)
+  Ok('lit-hex',     '$FF',        '( R -- R Int )');
+  Ok('lit-bin',     '%1010',      '( R -- R Int )');
+  Ok('lit-dec-pfx', '#99',        '( R -- R Int )');
+  Ok('lit-hex-neg', '$-1A',       '( R -- R Int )');
+  Bad('lit-hex-over','$FFFFFFFFF');          (* exceeds 32-bit *)
+  Bad('lit-bare-hex','FF');                  (* bare hex depends on runtime BASE *)
+  (* pictured output idiom: value threads across <# # #S; HOLD/SIGN take a top
+     operand; #> ends with the String *)
+  Ok('pic-digits',  '255 <# #S #>', '( R -- R String )');
+  Ok('pic-one',     '255 <# # #>',  '( R -- R String )');
+  Ok('pic-hold',    '5 <# #S 46 HOLD #>', '( R -- R String )');
+  Ok('pic-signed',  '-42 DUP ABS <# #S SWAP SIGN #>', '( R -- R String )');
+  Bad('pic-result-str','255 <# #S #> 1 +');  (* #> yields a String, not an Int *)
   (* quotation types in annotations: a nested effect, element names shared with
      the enclosing annotation, each quotation on its own row. The effect checked
      is the whole program's, so each case uses the annotated word. *)
