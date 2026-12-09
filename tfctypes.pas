@@ -973,8 +973,8 @@ begin
      it. The defining words VARIABLE/BUFFER: make an (Addr Int). Address stepping
      is byte-granular (matching the runtime): see ComposeArith for + and -, and
      CELLS/CELL+ below. Scaled pointer arithmetic is a deferred refinement. *)
-  AddSig('@',  TEff(Stk(R, [TAddr(ea)]), Stk(R, [ea])));
-  AddSig('!',  TEff(Stk(R, [ea, TAddr(ea)]), Stk(R, [])));
+  (* @ and ! are handled directly in ComposeSeq: the stored element must fit a
+     byte-heap cell (see CellStorable), which a plain signature cannot express. *)
   AddSig('+!', TEff(Stk(R, [TBase(btInt), TAddr(TBase(btInt))]), Stk(R, [])));
   AddSig('C@', TEff(Stk(R, [TAddr(ea)]), Stk(R, [TBase(btInt)])));
   AddSig('C!', TEff(Stk(R, [TBase(btInt), TAddr(ea)]), Stk(R, [])));
@@ -1642,6 +1642,33 @@ begin
     Result := False;
 end;
 
+(* A byte-heap cell holds one 4-byte integer, so `@`/`!` can only store a value
+   that round-trips through that cell: an Int, a Bool flag, or an address (itself
+   a byte offset). A Real is 8 bytes and a String, quotation, object, or vector
+   is a tagged handle, so storing one through `!` would truncate it. Those use
+   F!/F@ or require an explicit conversion. A still-free element variable is
+   allowed: a concrete misuse is caught where the type is pinned. *)
+function CellStorable(t: PTerm; out why: AnsiString): Boolean;
+begin
+  t := Resolve(t);
+  why := '';
+  case t^.Kind of
+    tkElemVar, tkAddr: Result := True;
+    tkBase:
+      begin
+        Result := (t^.Base = btInt) or (t^.Base = btBool);
+        if not Result then
+          why := 'a cell holds an Int; ' + TermStr(t) +
+                 ' does not fit (use F!/F@ for Real, or convert explicitly)';
+      end;
+  else
+    begin
+      Result := False;
+      why := 'a cell holds an Int; ' + TermStr(t) + ' does not fit';
+    end;
+  end;
+end;
+
 (* Return the top element of a stack and the stack below it. If the stack has no
    explicit top (just a row variable), the row is grown by one fresh element so
    a word like EXECUTE can still name the top that an argument supplies. *)
@@ -1782,7 +1809,7 @@ var
   top2: PTerm; rest2: TStackType; peff: PEffect; vt: PTerm;
   cons, crea: PEffect; rt: PTerm;
   rsSnap, rsThen, rsElse: TTermArr; tid: Integer; initEff: PEffect;
-  joinedOut: TStackType;
+  joinedOut: TStackType; stoErr: AnsiString;
 begin
   stopTok := ''; err := '';
   while i < n do
@@ -2005,6 +2032,33 @@ begin
          it: I and J are free to use while items are on the return stack. *)
       run^.Outp := PushElem(run^.Outp, MkBase(btInt));
       Inc(i);
+    end
+    else if utok = '@' then
+    begin
+      (* ( (Addr a) -- a ): the fetched element must fit a cell (see CellStorable) *)
+      Inc(i);
+      EnsureTop(run^.Outp, top, rest);
+      vt := FreshElem;
+      if not UnifyTerm(top, MkAddr(vt)) then
+      begin err := '@ needs an address: ' + UnifyErr; Exit(False); end;
+      if not CellStorable(vt, stoErr) then
+      begin err := '@: ' + stoErr; Exit(False); end;
+      run^.Outp := PushElem(rest, vt);
+    end
+    else if utok = '!' then
+    begin
+      (* ( a (Addr a) -- ): address on top, value below; the value must fit a cell *)
+      Inc(i);
+      EnsureTop(run^.Outp, top, rest);
+      vt := FreshElem;
+      if not UnifyTerm(top, MkAddr(vt)) then
+      begin err := '! needs an address on top: ' + UnifyErr; Exit(False); end;
+      EnsureTop(rest, top2, rest2);
+      if not UnifyTerm(top2, vt) then
+      begin err := '! value does not match the cell: ' + UnifyErr; Exit(False); end;
+      if not CellStorable(vt, stoErr) then
+      begin err := '!: ' + stoErr; Exit(False); end;
+      run^.Outp := rest2;
     end
     else if utok = 'VARIABLE' then
     begin

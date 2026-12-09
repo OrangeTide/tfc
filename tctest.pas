@@ -442,6 +442,12 @@ begin
                      '( R -- R Int )');
   Ok('ann-addr-nest',': GG ( ( Addr ( Addr a ) ) -- ( Addr a ) ) @ ;',
                      '( R -- R )');
+  (* a byte-heap cell holds an Int, so ! and @ reject a wider element type (a
+     Real cell must use F!/F@); storing an address into a cell stays sound *)
+  Bad('cell-store-real',': SR ( Real ( Addr Real ) -- ) ! ;');
+  Bad('cell-fetch-real',': FR ( ( Addr Real ) -- Real ) @ ;');
+  Ok('cell-store-addr',': SA ( ( Addr Int ) ( Addr ( Addr Int ) ) -- ) ! ;',
+                     '( R -- R )');
   (* quotation types in annotations: a nested effect, element names shared with
      the enclosing annotation, each quotation on its own row. The effect checked
      is the whole program's, so each case uses the annotated word. *)

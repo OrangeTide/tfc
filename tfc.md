@@ -451,9 +451,15 @@ message is an ordinary string on the stack.
 Addresses are typed as `(Addr a)`: fetching yields an `a`, storing takes one.
 Address arithmetic is byte-granular, matching the runtime.
 
+A cell holds one 4-byte integer, so `@` and `!` accept only an element that fits
+a cell: an `Int`, a `Bool`, or an address. A `Real` is eight bytes and a
+`String`, quotation, object, or vector is a tagged handle, so `@`/`!` reject it
+rather than truncate it silently. Store a real with `F!`/`F@`, or convert to an
+`Int` first with `>INT` when a narrowing store is what you mean.
+
 ```
-@     ( (Addr a) -- a )       fetch a cell of the stored type
-!     ( a (Addr a) -- )       store a cell
+@     ( (Addr a) -- a )       fetch a cell (a fits a cell: Int, Bool, or Addr)
+!     ( a (Addr a) -- )       store a cell (a fits a cell)
 +!    ( Int (Addr Int) -- )   add to an integer cell
 C@    ( (Addr a) -- Int )     fetch a byte
 C!    ( Int (Addr a) -- )     store a byte
