@@ -667,6 +667,13 @@ END-OBJECT
 `POINT` becomes a word that pushes the type, consumed by `NEW`. Each field
 generates a getter `.sel` and a setter `.sel!`, both consuming the receiver.
 
+A type name acts as a constructor only immediately before `NEW`. If it shares a
+name with an existing word, that word still works everywhere else: a type named
+`BASE` does not hide the core `BASE` variable, and `BASE NEW` still builds an
+instance. The same holds for a field or method selector that shares a name with
+a core word, such as a field `.r` beside the core `.R`: the receiver on the stack
+decides which runs.
+
 ### Methods
 
 `M: TYPE .selector ... ;` attaches a method, defined after `END-OBJECT`. The

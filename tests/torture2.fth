@@ -234,6 +234,11 @@ M: Box .init { v self } v self .it! self ;
 OBJECT HOLDER FIELD .r ( Int ) END-OBJECT
 HOLDER NEW 55 OVER .r! .r 55 = T?
 8 3 .R CR                       \ core .R still formats an Int ("  8")
+\ a type name that shares a name with a core word (a type BASE vs the core BASE
+\ variable) constructs only before NEW; used otherwise it reaches the core word
+OBJECT BASE FIELD .v ( Int ) END-OBJECT
+BASE NEW 66 OVER .v! .v 66 = T?
+BASE @ 10 = T?                  \ core BASE variable, default decimal radix
 
 \ compile-time-constant PICK and ROLL (index is a literal)
 5 0 PICK = T?                   \ 0 PICK is DUP: 5 5 -> equal

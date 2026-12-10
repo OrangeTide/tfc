@@ -2498,13 +2498,14 @@ begin
       AddUserSig(toks[i], Instantiate(crea));
       Inc(i);
     end
-    else if FindType(toks[i]) >= 0 then
+    else if (FindType(toks[i]) >= 0)
+            and (i + 1 < n) and (UpperCase(toks[i + 1]) = 'NEW') then
     begin
       (* a type name is a value only as `TYPE NEW`: construct an instance. If the
          type (or an ancestor) defines .init, NEW runs it ( args ... obj -- obj ),
-         so the args are consumed and an instance of the type is left. *)
-      if (i + 1 >= n) or (UpperCase(toks[i + 1]) <> 'NEW') then
-      begin err := 'type name ' + toks[i] + ' is only valid before NEW'; Exit(False); end;
+         so the args are consumed and an instance of the type is left. A type name
+         not before NEW is handled below, so a type that shares a name with a core
+         or user word (e.g. a type named BASE) still reaches that word. *)
       tid := FindType(toks[i]);
       Rp := FreshRow;
       if Length(TypeTable[tid].Params) = 0 then
@@ -2522,6 +2523,13 @@ begin
       if FindMethod(tid, '.init', initEff) then
         if not ComposeEffect(run, SubstSelfEffect(Instantiate(initEff), tid), err) then Exit(False);
       Inc(i); Inc(i);         (* past TYPE NEW *)
+    end
+    else if (FindType(toks[i]) >= 0) and (LookupSig(toks[i]) = nil) then
+    begin
+      (* a type name not before NEW, and not also a word: the only use of a bare
+         type name is construction, so this is an error. When a word of the same
+         name exists (a shadowed core word), control falls through to it instead. *)
+      err := 'type name ' + toks[i] + ' is only valid before NEW'; Exit(False);
     end
     else if utok = 'SUPER' then
     begin

@@ -926,6 +926,19 @@ Progress:
   `OpDispatch` falls back to it when the receiver is not an object of a type that
   defines the selector, instead of raising, so the core word still runs. Covered
   by `tctest` (`sel-corename`) and a `HOLDER`/`.r` line in `tests/torture2.fth`.
+- **Type names no longer shadow same-named core words.** A type name is a
+  constructor only in `TYPE NEW`; used otherwise it used to error in the checker
+  and shadow the core word in the engine, so a type named `BASE` hid the core
+  `BASE` variable. The rule now mirrors selectors, decided by what follows the
+  name. The checker treats a type name as a constructor only when the next token
+  is `NEW`; otherwise, if a word of that name exists it falls through to it, and
+  only a bare type name with no such word keeps the "only valid before NEW" error.
+  The engine captures the word the type's constructor shadowed at `OBJECT` time
+  (`TObjTypeDesc.Shadowed`, from a `FindWord` before `AddWord`), and the
+  interpreter (`ProcessToken`, using a non-consuming `PeekRawToken`) resolves a
+  type-constructor word to its shadowed word when the next token is not `NEW`.
+  Covered by `tctest` (`type-corename`) and a `BASE` type line in
+  `tests/torture2.fth`.
 
 ### Incremental re-check of the accepted context (done)
 

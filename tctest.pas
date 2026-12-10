@@ -400,6 +400,12 @@ begin
   Ok('sel-corename','OBJECT T FIELD .r ( Int ) END-OBJECT  '
                 + 'T NEW 7 OVER .r! .r  5 3 .R',
                   '( R -- R Int )');
+  (* a type name that shares a name with a core word (a type BASE vs the core
+     BASE variable) is a constructor only before NEW; used otherwise it reaches
+     the shadowed core word. Here BASE NEW builds, then BASE @ reads the core. *)
+  Ok('type-corename','OBJECT BASE FIELD .v ( Int ) END-OBJECT  '
+                + 'BASE NEW 7 OVER .v! .v  BASE @ +',
+                  '( R -- R Int )');
 
   (* --- step 7: typed error handling (RECOVER) --- *)
 

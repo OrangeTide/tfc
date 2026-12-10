@@ -244,6 +244,11 @@ type
     Parent: Integer;      (* type id of the single parent, or -1 *)
     SlotCount: Integer;   (* value cells per instance *)
     Sealed: Boolean;
+    (* The word this type's constructor word shadowed when it was created, if any,
+       for example the core `BASE` when a type is named `BASE`. The interpreter
+       falls back to it when the type name is not immediately before `NEW`, so a
+       same-named core word still works. *)
+    Shadowed: PWord;
   end;
 
   TMethodEntry = record
@@ -631,6 +636,14 @@ begin
   end
   else
     Result := '';
+end;
+
+(* The next raw token without consuming it, or '' at end of line. Lets the
+   interpreter see what follows the current token (e.g. whether `NEW` follows a
+   type name) without disturbing the parse area. *)
+function PeekRawToken: ShortString;
+begin
+  if ParseIndex < ParseCount then Result := ParseTokens[ParseIndex] else Result := '';
 end;
 
 (* A filename argument: a string on the data stack if present, otherwise the
@@ -3293,6 +3306,7 @@ begin
   else if t <> '' then
     Dec(ParseIndex);  (* not EXTENDS: put the token back for normal processing *)
 
+  ObjTypes[tid].Shadowed := FindWord(nm);   (* the word this will shadow, if any *)
   w := AddWord(nm, @OpTypeRuntime);
   w^.Param := Pointer(PtrUInt(tid));
   CurObjType := tid;
@@ -5108,6 +5122,17 @@ begin
   end;
 
   w := FindWord(Token);
+
+  (* A type name is a constructor only immediately before NEW (TYPE NEW). When it
+     is used otherwise and it shadows a core word of the same name, resolve to the
+     shadowed word instead, so a type named e.g. BASE does not hide the core BASE
+     variable. The receiver-decides rule for selectors has the same shape. *)
+  if (w <> nil) and (w^.Code = @OpTypeRuntime) then
+  begin
+    li := Integer(PtrUInt(w^.Param));
+    if (UpperCase(PeekRawToken) <> 'NEW') and (ObjTypes[li].Shadowed <> nil) then
+      w := ObjTypes[li].Shadowed;
+  end;
 
   if w <> nil then
   begin
