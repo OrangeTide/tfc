@@ -25,13 +25,13 @@ visible without re-reading all of it.
   plain CREATE data, and the byte heap) works. Finish these only if a full
   live-state image is wanted.
 - **v2 roadmap.** The deferred and optional v2 items are tracked in `V2-SPEC.md`,
-  with design notes recording which are closed as not worth the churn. Still
-  genuinely open there: container Stage 2 (user-declarable parametric type
-  constructors). Now in the typed core: number bases and formatted/pictured
-  output, and the execution-token group (`'`, `[']`, `EXECUTE` on an xt,
-  `DEFER`/`IS`, `>BODY`). Closed with rationale: typed globals, the memory and
-  address refinements, the `ftBool`/`ftDouble` cleanups (the one real gap,
-  out-of-range integer literals, is fixed), and subtyping through a type variable.
+  with design notes recording which are closed as not worth the churn. Now in the
+  typed core: number bases and formatted/pictured output, the execution-token
+  group (`'`, `[']`, `EXECUTE` on an xt, `DEFER`/`IS`, `>BODY`), and generic
+  object types (container Stage 2: `OBJECT ( Pair a b ) ...`). Closed with
+  rationale: typed globals, the memory and address refinements, the
+  `ftBool`/`ftDouble` cleanups (the one real gap, out-of-range integer literals,
+  is fixed), and subtyping through a type variable.
 - **Decisions on the remaining untyped words.** Dropped (removed from the
   engine): `STRUCT` records and the text and block editors, on top of the
   earlier metacompiler and v1 removals. Deferred (kept in the engine, gated out,

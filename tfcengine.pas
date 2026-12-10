@@ -3241,6 +3241,17 @@ begin
   if CurObjType >= 0 then raise Exception.Create('OBJECT: already defining a type');
   nm := NextRawToken;
   if nm = '' then raise Exception.Create('OBJECT requires a name');
+  if nm = '(' then
+  begin
+    (* generic head ( Name p1 p2 ... ): the type parameters are erased at runtime,
+       so read the name and skip the rest to the closing paren *)
+    nm := NextRawToken;
+    if nm = '' then raise Exception.Create('OBJECT requires a name');
+    repeat
+      t := NextRawToken;
+      if t = '' then raise Exception.Create('OBJECT: generic head missing )');
+    until t = ')';
+  end;
   tid := Length(ObjTypes);
   SetLength(ObjTypes, tid + 1);
   ObjTypes[tid].TName := UpperCase(nm);

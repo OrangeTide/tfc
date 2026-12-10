@@ -39,6 +39,7 @@ type
     QEff: PEffect;         (* tkQuot *)
     ObjId: Integer;        (* tkObj: index into the type table *)
     Elem: PTerm;           (* tkAddr: pointed-at element; tkVec: element type *)
+    Args: array of PTerm;  (* tkObj: type arguments of a generic type, else empty *)
   end;
 
   TEffect = record
@@ -111,6 +112,11 @@ type
     Parent: Integer;           (* -1 for none *)
     Sealed: Boolean;
     Methods: array of TMethodDef;
+    (* Element-variable ids of a generic type's parameters, in order, empty for a
+       plain type. A generic type's receiver is the applied form (Name p0 p1 ...)
+       with these ids, so field and method effects are templates over them and a
+       call site binds them from the actual arguments. *)
+    Params: array of Integer;
   end;
 
 var
@@ -165,6 +171,18 @@ begin
   Result := NewTerm;
   Result^.Kind := tkObj;
   Result^.ObjId := id;
+  SetLength(Result^.Args, 0);
+end;
+
+(* A generic object type applied to type arguments, e.g. (Pair Int String). *)
+function MkObjA(id: Integer; const args: array of PTerm): PTerm;
+var k: Integer;
+begin
+  Result := NewTerm;
+  Result^.Kind := tkObj;
+  Result^.ObjId := id;
+  SetLength(Result^.Args, Length(args));
+  for k := 0 to High(args) do Result^.Args[k] := args[k];
 end;
 
 (* The receiver type inside a method body: the "Self type". It stands for the
@@ -198,6 +216,15 @@ begin
   Result^.VarId := Length(ElemBind);
   SetLength(ElemBind, Length(ElemBind) + 1);
   ElemBind[High(ElemBind)] := nil;
+end;
+
+(* An element-variable term for an existing variable id (one FreshElem already
+   allocated), used to refer to a generic type's parameter. *)
+function MkElem(id: Integer): PTerm;
+begin
+  Result := NewTerm;
+  Result^.Kind := tkElemVar;
+  Result^.VarId := id;
 end;
 
 function FreshRow: Integer;
@@ -279,6 +306,7 @@ begin
 end;
 
 function OccursElem(v: Integer; t: PTerm): Boolean;
+var i: Integer;
 begin
   t := Resolve(t);
   case t^.Kind of
@@ -287,6 +315,11 @@ begin
     tkQuot: Result := OccursElemStack(v, t^.QEff^.Inp) or
                       OccursElemStack(v, t^.QEff^.Outp);
     tkAddr, tkVec: Result := OccursElem(v, t^.Elem);
+    tkObj: begin
+      Result := False;
+      for i := 0 to High(t^.Args) do
+        if OccursElem(v, t^.Args[i]) then Exit(True);
+    end;
   else
     Result := False;
   end;
@@ -306,12 +339,19 @@ begin
 end;
 
 function OccursRowTerm(r: Integer; t: PTerm): Boolean;
+var i: Integer;
 begin
   t := Resolve(t);
   if t^.Kind = tkQuot then
     Result := OccursRowStack(r, t^.QEff^.Inp) or OccursRowStack(r, t^.QEff^.Outp)
   else if (t^.Kind = tkAddr) or (t^.Kind = tkVec) then
     Result := OccursRowTerm(r, t^.Elem)
+  else if t^.Kind = tkObj then
+  begin
+    Result := False;
+    for i := 0 to High(t^.Args) do
+      if OccursRowTerm(r, t^.Args[i]) then Exit(True);
+  end
   else
     Result := False;
 end;
@@ -329,12 +369,18 @@ begin
 end;
 
 function HasFreeElem(t: PTerm): Boolean;
+var i: Integer;
 begin
   t := Resolve(t);
   case t^.Kind of
     tkElemVar: Result := True;
     tkAddr, tkVec: Result := HasFreeElem(t^.Elem);
     tkQuot: Result := HasFreeElemStack(t^.QEff^.Inp) or HasFreeElemStack(t^.QEff^.Outp);
+    tkObj: begin
+      Result := False;
+      for i := 0 to High(t^.Args) do
+        if HasFreeElem(t^.Args[i]) then Exit(True);
+    end;
   else
     Result := False;
   end;
@@ -429,6 +475,7 @@ begin
 end;
 
 function UnifyTerm(a, b: PTerm): Boolean;
+var argi: Integer;
 begin
   a := Resolve(a);
   b := Resolve(b);
@@ -449,8 +496,20 @@ begin
     (* Nominal. Exact by default; at a word-input position (SubtypeInputs) a
        provided child (a) is accepted where a parent (b) is expected. The result
        of the match carries the declared parent type, since composition takes the
-       word's own output, so a child is never silently narrowed. *)
-    if a^.ObjId = b^.ObjId then Exit(True);
+       word's own output, so a child is never silently narrowed. A generic type's
+       arguments are invariant and unify pairwise; generics carry no inheritance,
+       so only the same-id branch applies to an applied constructor. *)
+    if a^.ObjId = b^.ObjId then
+    begin
+      if Length(a^.Args) <> Length(b^.Args) then
+      begin
+        UnifyErr := 'cannot unify ' + TermStr(a) + ' with ' + TermStr(b);
+        Exit(False);
+      end;
+      for argi := 0 to High(a^.Args) do
+        if not UnifyTermInvariant(a^.Args[argi], b^.Args[argi]) then Exit(False);
+      Exit(True);
+    end;
     if SubtypeInputs and IsSubtype(a^.ObjId, b^.ObjId) then Exit(True);
     UnifyErr := 'cannot unify ' + TermStr(a) + ' with ' + TermStr(b);
     Exit(False);
@@ -651,6 +710,7 @@ begin
 end;
 
 function InstTerm(t: PTerm): PTerm;
+var args: array of PTerm; i: Integer;
 begin
   case t^.Kind of
     tkBase: Result := MkBase(t^.Base);
@@ -658,6 +718,12 @@ begin
     tkQuot: Result := MkQuot(InstEffect(t^.QEff));
     tkAddr: Result := MkAddr(InstTerm(t^.Elem));
     tkVec: Result := MkVec(InstTerm(t^.Elem));
+    tkObj: begin
+      if Length(t^.Args) = 0 then Exit(t);
+      SetLength(args, Length(t^.Args));
+      for i := 0 to High(t^.Args) do args[i] := InstTerm(t^.Args[i]);
+      Result := MkObjA(t^.ObjId, args);
+    end;
   else
     Result := t;
   end;
@@ -712,12 +778,19 @@ begin
 end;
 
 function InstTermSk(t: PTerm): PTerm;
+var args: array of PTerm; i: Integer;
 begin
   case t^.Kind of
     tkElemVar: Result := SkMapElem(t^.VarId);
     tkQuot: Result := MkQuot(InstEffectSk(t^.QEff));
     tkAddr: Result := MkAddr(InstTermSk(t^.Elem));
     tkVec: Result := MkVec(InstTermSk(t^.Elem));
+    tkObj: begin
+      if Length(t^.Args) = 0 then Exit(t);
+      SetLength(args, Length(t^.Args));
+      for i := 0 to High(t^.Args) do args[i] := InstTermSk(t^.Args[i]);
+      Result := MkObjA(t^.ObjId, args);
+    end;
   else
     Result := t;
   end;
@@ -761,14 +834,21 @@ begin
 end;
 
 function SubstSelfTerm(t: PTerm; objId: Integer): PTerm;
+var args: array of PTerm; i: Integer;
 begin
   case t^.Kind of
     tkSelf: Result := MkObj(objId);
     tkQuot: Result := MkQuot(SubstSelfEffect(t^.QEff, objId));
     tkAddr: Result := MkAddr(SubstSelfTerm(t^.Elem, objId));
     tkVec: Result := MkVec(SubstSelfTerm(t^.Elem, objId));
+    tkObj: begin
+      if Length(t^.Args) = 0 then Exit(t);
+      SetLength(args, Length(t^.Args));
+      for i := 0 to High(t^.Args) do args[i] := SubstSelfTerm(t^.Args[i], objId);
+      Result := MkObjA(t^.ObjId, args);
+    end;
   else
-    Result := t;             (* base, elemvar, obj: keep identity *)
+    Result := t;             (* base, elemvar: keep identity *)
   end;
 end;
 
@@ -798,6 +878,7 @@ begin
 end;
 
 function ApplyTerm(t: PTerm): PTerm;
+var args: array of PTerm; i: Integer;
 begin
   t := Resolve(t);
   case t^.Kind of
@@ -806,6 +887,12 @@ begin
     tkQuot: Result := MkQuot(ApplyEffect(t^.QEff));
     tkAddr: Result := MkAddr(ApplyTerm(t^.Elem));
     tkVec: Result := MkVec(ApplyTerm(t^.Elem));
+    tkObj: begin
+      if Length(t^.Args) = 0 then Exit(t);
+      SetLength(args, Length(t^.Args));
+      for i := 0 to High(t^.Args) do args[i] := ApplyTerm(t^.Args[i]);
+      Result := MkObjA(t^.ObjId, args);
+    end;
   else
     Result := t;
   end;
@@ -889,6 +976,14 @@ end;
 function TObj(id: Integer): PTerm;
 begin
   Result := TNewTerm; Result^.Kind := tkObj; Result^.ObjId := id;
+end;
+
+function TObjA(id: Integer; const args: array of PTerm): PTerm;
+var k: Integer;
+begin
+  Result := TNewTerm; Result^.Kind := tkObj; Result^.ObjId := id;
+  SetLength(Result^.Args, Length(args));
+  for k := 0 to High(args) do Result^.Args[k] := args[k];
 end;
 
 function TSelf: PTerm;
@@ -1070,6 +1165,7 @@ begin
 end;
 
 function FreezeTerm(t: PTerm): PTerm;
+var args: array of PTerm; i: Integer;
 begin
   t := Resolve(t);
   case t^.Kind of
@@ -1078,7 +1174,14 @@ begin
     tkQuot: Result := TQuot(FreezeEffect(t^.QEff));
     tkAddr: Result := TAddr(FreezeTerm(t^.Elem));
     tkVec: Result := TVec(FreezeTerm(t^.Elem));
-    tkObj: Result := TObj(t^.ObjId);
+    tkObj: begin
+      if Length(t^.Args) = 0 then Result := TObj(t^.ObjId)
+      else begin
+        SetLength(args, Length(t^.Args));
+        for i := 0 to High(t^.Args) do args[i] := FreezeTerm(t^.Args[i]);
+        Result := TObjA(t^.ObjId, args);
+      end;
+    end;
     tkSelf: Result := TSelf;
   else
     Result := t;
@@ -1302,6 +1405,7 @@ end;
 function StackStr(const s0: TStackType): AnsiString; forward;
 
 function TermStr(t: PTerm): AnsiString;
+var i: Integer;
 begin
   t := Resolve(t);
   case t^.Kind of
@@ -1309,7 +1413,17 @@ begin
     tkElemVar: Result := ElemName(t^.VarId);
     tkQuot: Result := '( ' + StackStr(t^.QEff^.Inp) + '-- ' + StackStr(t^.QEff^.Outp) + ')';
     tkObj: if (t^.ObjId >= 0) and (t^.ObjId <= High(TypeTable)) then
-             Result := TypeTable[t^.ObjId].Name
+           begin
+             if Length(t^.Args) = 0 then
+               Result := TypeTable[t^.ObjId].Name
+             else
+             begin
+               Result := '(' + TypeTable[t^.ObjId].Name;
+               for i := 0 to High(t^.Args) do
+                 Result := Result + ' ' + TermStr(t^.Args[i]);
+               Result := Result + ')';
+             end;
+           end
            else
              Result := '<any>';   (* a skolemized conformance variable *)
     tkAddr: Result := '(Addr ' + TermStr(t^.Elem) + ')';
@@ -1534,14 +1648,40 @@ begin
   Result := -1;
 end;
 
-(* A type name resolves to a base type or a declared object type. *)
+(* A type name resolves to a base type or a declared object type. A generic type
+   named bare resolves to its applied form over its own parameter variables, so a
+   field of a generic's own type works. *)
 function TypeByName(const name: ShortString; out t: PTerm): Boolean;
-var id: Integer;
+var id, k: Integer; args: array of PTerm;
 begin
   if BaseByName(name, t) then Exit(True);
   id := FindType(name);
-  if id >= 0 then begin t := MkObj(id); Exit(True); end;
+  if id >= 0 then
+  begin
+    if Length(TypeTable[id].Params) = 0 then t := MkObj(id)
+    else
+    begin
+      SetLength(args, Length(TypeTable[id].Params));
+      for k := 0 to High(TypeTable[id].Params) do
+        args[k] := MkElem(TypeTable[id].Params[k]);
+      t := MkObjA(id, args);
+    end;
+    Exit(True);
+  end;
   Result := False;
+end;
+
+(* The receiver term used in a type's own field and method effects: the applied
+   form (Name p0 p1 ...) for a generic, Self for a plain type (so inheritance and
+   Self-returning methods keep working). *)
+function ReceiverTerm(id: Integer): PTerm;
+var k: Integer; args: array of PTerm;
+begin
+  if Length(TypeTable[id].Params) = 0 then Exit(MkSelf);
+  SetLength(args, Length(TypeTable[id].Params));
+  for k := 0 to High(TypeTable[id].Params) do
+    args[k] := MkElem(TypeTable[id].Params[k]);
+  Result := MkObjA(id, args);
 end;
 
 (* Look up a selector in a type's method table, which already carries inherited
@@ -1888,6 +2028,7 @@ var
   pickV: Int64; pickCode, pickN, pd: Integer;
   curStk, newStk: TStackType; pickTops: TTermArr;
   xtEff: PEffect; xtName: ShortString;
+  newObj: PTerm; newArgs: array of PTerm;
 begin
   stopTok := ''; err := '';
   while i < n do
@@ -2347,7 +2488,17 @@ begin
       begin err := 'type name ' + toks[i] + ' is only valid before NEW'; Exit(False); end;
       tid := FindType(toks[i]);
       Rp := FreshRow;
-      pushE := NewEffect(Stk(Rp, []), Stk(Rp, [MkObj(tid)]));
+      if Length(TypeTable[tid].Params) = 0 then
+        newObj := MkObj(tid)
+      else
+      begin
+        (* a fresh type argument per construction, pinned by the arguments the
+           field setters or .init receive and by later use *)
+        SetLength(newArgs, Length(TypeTable[tid].Params));
+        for pd := 0 to High(newArgs) do newArgs[pd] := FreshElem;
+        newObj := MkObjA(tid, newArgs);
+      end;
+      pushE := NewEffect(Stk(Rp, []), Stk(Rp, [newObj]));
       if not ComposeEffect(run, pushE, err) then Exit(False);
       if FindMethod(tid, '.init', initEff) then
         if not ComposeEffect(run, SubstSelfEffect(Instantiate(initEff), tid), err) then Exit(False);
@@ -2457,8 +2608,8 @@ var
   function ParseAnnType(out ty: PTerm): Boolean;
   var
     inner, t2: PTerm; head: ShortString;
-    qRow, qSide: Integer;
-    qIn, qOut: array of PTerm;
+    qRow, qSide, gid: Integer;
+    qIn, qOut, gargs: array of PTerm;
   begin
     if (i < n) and (toks[i] = '(') then
     begin
@@ -2473,6 +2624,27 @@ var
         begin err := 'annotation type: ( ' + head + ' ... missing )'; Exit(False); end;
         Inc(i);             (* past ')' *)
         if head = 'ADDR' then ty := MkAddr(inner) else ty := MkVec(inner);
+        Exit(True);
+      end;
+      gid := FindType(toks[i]);
+      if (gid >= 0) and (Length(TypeTable[gid].Params) > 0) then
+      begin
+        (* applied generic constructor: ( Name T1 T2 ... ) *)
+        Inc(i);             (* past the type name *)
+        SetLength(gargs, 0);
+        while (i < n) and (toks[i] <> ')') do
+        begin
+          if not ParseAnnType(t2) then Exit(False);
+          SetLength(gargs, Length(gargs) + 1);
+          gargs[High(gargs)] := t2;
+        end;
+        if (i >= n) or (toks[i] <> ')') then
+        begin err := 'annotation type: ( ' + toks[i - 1] + ' ... missing )'; Exit(False); end;
+        if Length(gargs) <> Length(TypeTable[gid].Params) then
+        begin err := 'type ' + TypeTable[gid].Name + ' takes ' +
+          IntToStr(Length(TypeTable[gid].Params)) + ' arguments'; Exit(False); end;
+        Inc(i);             (* past ')' *)
+        ty := MkObjA(gid, gargs);
         Exit(True);
       end;
       (* Not a constructor: a quotation type, parsed as a nested effect with its
@@ -2667,31 +2839,71 @@ begin
   Result := True;
 end;
 
-(* Parse `OBJECT NAME [EXTENDS PARENT] <field-decls> END-OBJECT`. Each field
-   `<Type> FIELD .name` generates a getter `.name ( R Self -- R T )` and a setter
+(* Parse `OBJECT NAME [EXTENDS PARENT] <field-decls> END-OBJECT`, or the generic
+   form `OBJECT ( NAME p1 p2 ... ) <field-decls> END-OBJECT`. Each field
+   `FIELD .name ( Type )` generates a getter `.name ( R Self -- R T )` and a setter
    `.name! ( R T Self -- R )`. A child seeds its method table from its parent,
-   re-typing each inherited receiver to the child. *)
+   re-typing each inherited receiver to the child. A generic type names its
+   parameters in the head; a field type may be a parameter name, and the receiver
+   is the applied form (NAME p1 p2 ...) so a call site binds the parameters from
+   the actual arguments. Generics carry no inheritance (no EXTENDS). *)
 function ParseObject(const toks: array of ShortString; n: Integer;
   var i: Integer; out err: AnsiString): Boolean;
 var
   name, sel, setsel: ShortString;
   id, parent, j, Rr: Integer;
-  fterm: PTerm; getEff, setEff: PEffect;
+  fterm, recv: PTerm; getEff, setEff: PEffect;
+  paramNames: array of ShortString;
+  pv: PTerm;
+
+  (* Resolve a field type token: a parameter name of this generic type, else a
+     base or declared object type. *)
+  function FieldType(const tok: ShortString; out ty: PTerm): Boolean;
+  var k: Integer;
+  begin
+    for k := 0 to High(paramNames) do
+      if paramNames[k] = tok then
+      begin ty := MkElem(TypeTable[id].Params[k]); Exit(True); end;
+    Result := TypeByName(tok, ty);
+  end;
+
 begin
   err := '';
+  SetLength(paramNames, 0);
   Inc(i);                 (* past OBJECT *)
   if i >= n then begin err := 'OBJECT missing name'; Exit(False); end;
-  name := toks[i]; Inc(i);
-  if FindType(name) >= 0 then begin err := 'type ' + name + ' already defined'; Exit(False); end;
   parent := -1;
-  if (i < n) and (UpperCase(toks[i]) = 'EXTENDS') then
+
+  if toks[i] = '(' then
   begin
-    Inc(i);
-    if i >= n then begin err := 'EXTENDS missing parent type'; Exit(False); end;
-    parent := FindType(toks[i]);
-    if parent < 0 then begin err := 'unknown parent type ' + toks[i]; Exit(False); end;
-    Inc(i);
+    (* generic head: ( NAME p1 p2 ... ) *)
+    Inc(i);               (* past '(' *)
+    if i >= n then begin err := 'OBJECT ( missing type name'; Exit(False); end;
+    name := toks[i]; Inc(i);
+    while (i < n) and (toks[i] <> ')') do
+    begin
+      SetLength(paramNames, Length(paramNames) + 1);
+      paramNames[High(paramNames)] := toks[i];
+      Inc(i);
+    end;
+    if i >= n then begin err := 'OBJECT ( ' + name + ' missing )'; Exit(False); end;
+    if Length(paramNames) = 0 then
+    begin err := 'generic object ' + name + ' needs at least one parameter'; Exit(False); end;
+    Inc(i);               (* past ')' *)
+  end
+  else
+  begin
+    name := toks[i]; Inc(i);
+    if (i < n) and (UpperCase(toks[i]) = 'EXTENDS') then
+    begin
+      Inc(i);
+      if i >= n then begin err := 'EXTENDS missing parent type'; Exit(False); end;
+      parent := FindType(toks[i]);
+      if parent < 0 then begin err := 'unknown parent type ' + toks[i]; Exit(False); end;
+      Inc(i);
+    end;
   end;
+  if FindType(name) >= 0 then begin err := 'type ' + name + ' already defined'; Exit(False); end;
 
   (* register before the fields so a field may name the type itself *)
   SetLength(TypeTable, Length(TypeTable) + 1);
@@ -2700,6 +2912,14 @@ begin
   TypeTable[id].Parent := parent;
   TypeTable[id].Sealed := False;
   SetLength(TypeTable[id].Methods, 0);
+  (* A fresh element variable per parameter, held for the type's lifetime so
+     field and method templates share one variable per parameter. *)
+  SetLength(TypeTable[id].Params, Length(paramNames));
+  for j := 0 to High(paramNames) do
+  begin
+    pv := FreshElem;
+    TypeTable[id].Params[j] := pv^.VarId;
+  end;
   (* Inherit the parent's methods verbatim. Their receiver is Self, which the
      call site binds to the actual (child) receiver type, so no re-typing is
      needed here and inherited Self-returning methods report the child. *)
@@ -2721,18 +2941,19 @@ begin
     if (i >= n) or (toks[i] <> '(') then
     begin err := 'object ' + name + ': field ' + sel + ' needs a type, as ( Type )'; Exit(False); end;
     Inc(i);                 (* past '(' *)
-    if (i >= n) or not TypeByName(toks[i], fterm) then
+    if (i >= n) or not FieldType(toks[i], fterm) then
     begin err := 'object ' + name + ': unknown field type for ' + sel; Exit(False); end;
     Inc(i);
     if (i >= n) or (toks[i] <> ')') then
     begin err := 'object ' + name + ': field ' + sel + ' type must be one ( Type )'; Exit(False); end;
     Inc(i);                 (* past ')' *)
     setsel := sel + '!';
+    recv := ReceiverTerm(id);
     Rr := FreshRow;
-    getEff := NewEffect(Stk(Rr, [MkSelf]), Stk(Rr, [fterm]));
+    getEff := NewEffect(Stk(Rr, [recv]), Stk(Rr, [fterm]));
     AddMethod(id, sel, ApplyEffect(getEff));
     Rr := FreshRow;
-    setEff := NewEffect(Stk(Rr, [fterm, MkSelf]), Stk(Rr, []));
+    setEff := NewEffect(Stk(Rr, [fterm, recv]), Stk(Rr, []));
     AddMethod(id, setsel, ApplyEffect(setEff));
   end;
   if i >= n then begin err := 'object ' + name + ' missing END-OBJECT'; Exit(False); end;
@@ -2749,8 +2970,9 @@ function ParseMethod(const toks: array of ShortString; n: Integer;
   var i: Integer; out err: AnsiString): Boolean;
 var
   tname, sel, st: ShortString;
-  id, R: Integer;
+  id, R, k: Integer;
   body, newEff, prevEff: PEffect;
+  recv: PTerm; recvArgs: array of PTerm;
 begin
   err := '';
   Inc(i);                 (* past M: *)
@@ -2763,9 +2985,20 @@ begin
   if i >= n then begin err := 'M: ' + tname + ' missing selector'; Exit(False); end;
   sel := toks[i]; Inc(i);
 
-  (* seed the body with the receiver (Self) on top of the stack *)
+  (* seed the body with the receiver on top of the stack. A plain type uses Self;
+     a generic uses its applied form with fresh argument variables (not the type's
+     canonical parameter variables, which would leak bindings into the stored
+     field templates), so field selectors instantiate and unify against them. *)
+  if Length(TypeTable[id].Params) = 0 then
+    recv := MkSelf
+  else
+  begin
+    SetLength(recvArgs, Length(TypeTable[id].Params));
+    for k := 0 to High(recvArgs) do recvArgs[k] := FreshElem;
+    recv := MkObjA(id, recvArgs);
+  end;
   R := FreshRow;
-  body := NewEffect(Stk(R, [MkSelf]), Stk(R, [MkSelf]));
+  body := NewEffect(Stk(R, [recv]), Stk(R, [recv]));
   ClearLocals;
   CurSelfType := id;        (* Self now unifies with this type; SUPER sees its parent *)
   if not ParseLocals(toks, n, i, body, err) then
@@ -2936,6 +3169,7 @@ begin
     TypeTable[i].Parent := PTypeTable[i].Parent;
     TypeTable[i].Sealed := PTypeTable[i].Sealed;
     TypeTable[i].Methods := Copy(PTypeTable[i].Methods, 0, Length(PTypeTable[i].Methods));
+    TypeTable[i].Params := Copy(PTypeTable[i].Params, 0, Length(PTypeTable[i].Params));
   end;
   CreateIsNoName := False;
   RetReset;
@@ -3014,6 +3248,7 @@ begin
     PTypeTable[i].Name := TypeTable[i].Name;
     PTypeTable[i].Parent := TypeTable[i].Parent;
     PTypeTable[i].Sealed := TypeTable[i].Sealed;
+    PTypeTable[i].Params := Copy(TypeTable[i].Params, 0, Length(TypeTable[i].Params));
     SetLength(PTypeTable[i].Methods, Length(TypeTable[i].Methods));
     for j := 0 to High(TypeTable[i].Methods) do
     begin

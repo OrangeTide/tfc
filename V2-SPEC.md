@@ -888,6 +888,30 @@ Progress:
   gate to type-check the source or state they load; and the byte-heap ops
   `HERE`/`FILL`/`MOVE`/`CMOVE`. The deferred words stay reachable through the
   host API and baked libraries, not from gated source.
+- **Generic (parametric) object types added.** A type may now take type
+  parameters, declared in a parenthesized head: `OBJECT ( Pair a b ) FIELD .fst
+  ( a ) FIELD .snd ( b ) END-OBJECT`. The `tkObj` term gained an `Args` list, so
+  an instance is an applied constructor `(Pair Int String)`; the term walkers
+  (occurs, free-variable, instantiate, skolem-instantiate, self-substitute,
+  apply, freeze, print) recurse into it, and `UnifyTerm` unifies two same-id
+  objects' arguments pairwise and invariantly. A field type may be a parameter
+  name, so a getter/setter is a template over the parameters with the applied
+  form `(Pair a b)` as its receiver (plain types still use `Self`). At a selector
+  call the stored template instantiates fresh and unifies against the receiver's
+  actual arguments, which binds the field type, so `.fst` on a `(Pair Int
+  String)` yields `Int`. `NEW` on a generic pushes the applied form over fresh
+  argument variables, pinned by `.init` and by use; a method body on a generic is
+  seeded with the applied receiver over fresh variables (not the type's canonical
+  parameter variables, which would leak bindings into the stored field
+  templates). The annotation grammar reads an applied constructor `( Pair a b )`
+  the same way it reads `( Addr a )`, with a parameter-count check. Generics carry
+  no inheritance (no `EXTENDS`) and their arguments are invariant, both bounded
+  deliberately for this cut. The engine erases the parameters: `OBJECT` skips the
+  `( Name p... )` head and an instance is an ordinary object. The persistent type
+  table (`PTypeTable`) carries the parameter list across gated units. Covered by
+  `tctest` cases (`gen-new`, `gen-init`, `gen-get`, `gen-box`, `gen-annot`, and
+  the `gen-mismatch`/`gen-arity`/`gen-noparam` rejects) and runtime lines in
+  `tests/torture2.fth`.
 
 ### Incremental re-check of the accepted context (done)
 
@@ -1133,11 +1157,15 @@ Recommended framework, staged so each stage stands alone:
   already holds a determined container or any other determined type, so the only
   uncovered case is an addressable typed cell, which the typed-globals design
   note below recommends against building for now.)
-- Stage 2, optional: user-declarable parametric type constructors (generic
-  objects, for example `OBJECT (Pair a b) ...`), if first-class user-defined
-  generic containers are wanted beyond the built-in `Vector`. This is the largest
-  step and only worth it once a concrete need appears; the checker change is still
-  unification over applied constructors, never subtyping.
+- Stage 2 (done): user-declarable parametric type constructors (generic objects,
+  for example `OBJECT ( Pair a b ) ...`). A type takes parameters named in its
+  head; a field type may be a parameter, and the receiver is the applied form, so
+  field access resolves per instance by unifying the receiver's arguments. The
+  checker change is unification over applied constructors (`tkObj` carries an
+  argument list, unified pairwise and invariantly), never subtyping: generics
+  have no inheritance and their arguments do not vary. Parameters are erased at
+  run time, so an instance is an ordinary object. See the Progress entry for the
+  full description.
 
 Net: keep going with parametric polymorphism, which the checker already does for
 words and (through `Addr a`) for one type constructor. The minimum that unlocks

@@ -218,6 +218,17 @@ BOXX NEW 8 OVER .NM! NAME-OF 8 = T?
 1 2 < PICK-SHAPE 5 OVER .NM! .NM 5 = T?
 2 1 < PICK-SHAPE 6 OVER .NM! .NM 6 = T?
 
+\ generic (parametric) object types: a type over parameters, applied per instance
+OBJECT ( Pair a b ) FIELD .fst ( a ) FIELD .snd ( b ) END-OBJECT
+M: Pair .init { f s self } f self .fst! s self .snd! self ;
+42 "hi" Pair NEW DUP .fst 42 = T? .snd "hi" = T?
+OBJECT ( Box a ) FIELD .it ( a ) END-OBJECT
+M: Box .init { v self } v self .it! self ;
+99 Box NEW .it 99 = T?
+\ a word annotated with an applied-constructor type threads the instance through
+: idpair ( ( Pair a b ) -- ( Pair a b ) ) ;
+1 2 Pair NEW idpair .fst 1 = T?
+
 \ compile-time-constant PICK and ROLL (index is a literal)
 5 0 PICK = T?                   \ 0 PICK is DUP: 5 5 -> equal
 10 20 1 PICK 10 = T? 20 = T? 10 = T?   \ 1 PICK is OVER: 10 20 10

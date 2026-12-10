@@ -774,6 +774,38 @@ selector on it is rejected, and arms with no common ancestor are still a type
 error. Subtyping through a type variable or a quotation argument is not supported
 in this cut.
 
+### Generic types
+
+A type may take type parameters. Name them in a parenthesized head, then use a
+parameter name wherever a field type is expected:
+
+```
+OBJECT ( Pair a b )
+  FIELD .fst ( a )
+  FIELD .snd ( b )
+END-OBJECT
+M: Pair .init { f s self } f self .fst! s self .snd! self ;
+42 "hi" Pair NEW DUP .fst . .snd .     \ 42 hi
+```
+
+Each instance carries its own arguments. `NEW` makes an instance whose arguments
+are fixed by `.init` and by how the result is used, so `42 "hi" Pair NEW` has
+type `(Pair Int String)` and `.fst` on it yields `Int`. Two instances at
+different arguments are different types: `(Box Int)` and `(Box String)` do not
+unify. The arguments are invariant, with no subtyping between them, and a generic
+type has no parent (no `EXTENDS`). The parameters are erased at run time; an
+instance is an ordinary object whose field cells hold whatever the arguments
+resolve to.
+
+An applied type is written the same way in an annotation, with spaces around the
+parentheses:
+
+```
+: swap-fst ( ( Pair a b ) ( Pair a b ) -- ) 2DROP ;
+```
+
+The argument count in an annotation must match the type's parameter count.
+
 ## Vectors
 
 `Vector a` is a growable array, generic over its element type. One container type

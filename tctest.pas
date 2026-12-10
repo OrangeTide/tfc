@@ -358,6 +358,42 @@ begin
                 + 'OBJECT OTHER FIELD .Z ( Int ) END-OBJECT  '
                 + ': P3 ( Bool -- SHAPE ) IF SHAPE NEW ELSE OTHER NEW THEN ;');
 
+  (* --- generic (parametric) object types --- *)
+  (* NEW on a generic reports the applied type over fresh argument variables *)
+  Ok('gen-new',   'OBJECT ( Pair a b ) FIELD .fst ( a ) FIELD .snd ( b ) END-OBJECT  '
+                + 'Pair NEW',
+                  '( R -- R (Pair a b) )');
+  (* a generic .init binds the arguments, so NEW reports the concrete instance *)
+  Ok('gen-init',  'OBJECT ( Pair a b ) FIELD .fst ( a ) FIELD .snd ( b ) END-OBJECT  '
+                + 'M: Pair .init { f s self } f self .fst! s self .snd! self ;  '
+                + '42 "hi" Pair NEW',
+                  '( R -- R (Pair Int String) )');
+  (* field getters resolve their type from the instance arguments *)
+  Ok('gen-get',   'OBJECT ( Pair a b ) FIELD .fst ( a ) FIELD .snd ( b ) END-OBJECT  '
+                + 'M: Pair .init { f s self } f self .fst! s self .snd! self ;  '
+                + '42 "hi" Pair NEW DUP .fst SWAP .snd',
+                  '( R -- R Int String )');
+  (* a one-parameter generic, used through a definition *)
+  Ok('gen-box',   'OBJECT ( Box a ) FIELD .it ( a ) END-OBJECT  '
+                + 'M: Box .init { v self } v self .it! self ;  '
+                + ': boxed ( -- Int ) 7 Box NEW .it ;  boxed',
+                  '( R -- R Int )');
+  (* an applied-constructor annotation type parses and threads a value through *)
+  Ok('gen-annot', 'OBJECT ( Pair a b ) FIELD .fst ( a ) FIELD .snd ( b ) END-OBJECT  '
+                + ': idpair ( ( Pair a b ) -- ( Pair a b ) ) ;  '
+                + 'M: Pair .init { f s self } f self .fst! s self .snd! self ;  '
+                + '1 2 Pair NEW idpair .fst',
+                  '( R -- R Int )');
+  (* two instances at different arguments are distinct types *)
+  Bad('gen-mismatch','OBJECT ( Box a ) FIELD .it ( a ) END-OBJECT  '
+                + 'M: Box .init { v self } v self .it! self ;  '
+                + '1 Box NEW "s" Box NEW = ');
+  (* an applied-constructor annotation with the wrong argument count is rejected *)
+  Bad('gen-arity','OBJECT ( Pair a b ) FIELD .fst ( a ) END-OBJECT  '
+                + ': bad ( ( Pair a ) -- ) DROP ;');
+  (* a generic head needs at least one parameter *)
+  Bad('gen-noparam','OBJECT ( Pair ) FIELD .fst ( Int ) END-OBJECT');
+
   (* --- step 7: typed error handling (RECOVER) --- *)
 
   (* protected and handler share one effect; both leave an Int *)
