@@ -394,6 +394,13 @@ begin
   (* a generic head needs at least one parameter *)
   Bad('gen-noparam','OBJECT ( Pair ) FIELD .fst ( Int ) END-OBJECT');
 
+  (* a field selector that shares a name with a core word (.r vs .R) is not
+     shadowed: the receiver decides. Here .r reads the field, then core .R
+     formats two Ints, so both resolve in one phrase. *)
+  Ok('sel-corename','OBJECT T FIELD .r ( Int ) END-OBJECT  '
+                + 'T NEW 7 OVER .r! .r  5 3 .R',
+                  '( R -- R Int )');
+
   (* --- step 7: typed error handling (RECOVER) --- *)
 
   (* protected and handler share one effect; both leave an Int *)

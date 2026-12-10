@@ -254,6 +254,11 @@ type
   TSelector = record
     SName: ShortString;          (* the dispatching word's name, e.g. .AREA *)
     Entries: array of TMethodEntry;
+    (* The word this selector's dispatch word shadowed when it was created, if
+       any, for example the core `.R` when a field is named `.r`. The dispatch
+       word falls back to it when the receiver is not an object of a type that
+       defines this selector, so a same-named core word still works. *)
+    Shadowed: PWord;
   end;
 
   (* A reclaimed run of object-store cells, reusable by a same-size allocation. *)
@@ -2977,6 +2982,7 @@ begin
   SetLength(Selectors, idx + 1);
   Selectors[idx].SName := UpperCase(Name);
   SetLength(Selectors[idx].Entries, 0);
+  Selectors[idx].Shadowed := FindWord(Name);   (* the word this will shadow, if any *)
   w := AddWord(Name, @OpDispatch);
   w^.Param := Pointer(PtrUInt(idx));
   Result := idx;
@@ -3085,17 +3091,32 @@ end;
 procedure OpDispatch;
 var
   sidx, tid: Integer;
-  impl: PWord;
+  impl, shadow: PWord;
+
+  (* Run the word this selector shadowed (a same-named core word such as `.R`),
+     or raise msg when there is none. Used when the receiver is not an object of a
+     type that defines this selector, so the receiver decides which word runs. *)
+  procedure FallBack(const msg: AnsiString);
+  begin
+    shadow := Selectors[sidx].Shadowed;
+    if shadow = nil then raise Exception.Create(msg);
+    RunMethodImpl(shadow);
+  end;
+
 begin
   sidx := Integer(PtrUInt(W^.Param));
-  if DSP < 1 then raise Exception.Create('method ' + Selectors[sidx].SName + ': empty stack');
+  if DSP < 1 then
+  begin FallBack('method ' + Selectors[sidx].SName + ': empty stack'); Exit; end;
   if DStack[DSP].VType <> ftObject then
-    raise Exception.Create('method ' + Selectors[sidx].SName + ': receiver is not an object');
+  begin FallBack('method ' + Selectors[sidx].SName + ': receiver is not an object'); Exit; end;
   ValidateObj(DStack[DSP], 'method ' + Selectors[sidx].SName);
   tid := DStack[DSP].ObjType;
   impl := FindMethod(sidx, tid);
   if impl = nil then
-    raise Exception.Create('no method ' + Selectors[sidx].SName + ' for ' + ObjTypes[tid].TName);
+  begin
+    FallBack('no method ' + Selectors[sidx].SName + ' for ' + ObjTypes[tid].TName);
+    Exit;
+  end;
   RunMethodImpl(impl);
 end;
 

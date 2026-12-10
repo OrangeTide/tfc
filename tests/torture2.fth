@@ -229,6 +229,12 @@ M: Box .init { v self } v self .it! self ;
 : idpair ( ( Pair a b ) -- ( Pair a b ) ) ;
 1 2 Pair NEW idpair .fst 1 = T?
 
+\ a field selector that shares a name with a core word (.r vs .R) is not
+\ shadowed: the receiver decides which runs
+OBJECT HOLDER FIELD .r ( Int ) END-OBJECT
+HOLDER NEW 55 OVER .r! .r 55 = T?
+8 3 .R CR                       \ core .R still formats an Int ("  8")
+
 \ compile-time-constant PICK and ROLL (index is a literal)
 5 0 PICK = T?                   \ 0 PICK is DUP: 5 5 -> equal
 10 20 1 PICK 10 = T? 20 = T? 10 = T?   \ 1 PICK is OVER: 10 20 10

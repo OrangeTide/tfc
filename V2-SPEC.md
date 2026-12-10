@@ -873,9 +873,10 @@ Progress:
   (the value threads across `<#`; `#>` leaves the `String`) are core signatures.
   The checker's literal recognizer gained the base-explicit `#`/`$`/`%` prefixes,
   which fix the radix statically; a bare non-decimal literal stays untypeable
-  because the input radix is a runtime value. The selector dispatch now yields a
-  `.`-prefixed token to a real core word (`.R`) when one exists, since object
-  selectors live in a type's method table rather than the signature table.
+  because the input radix is a runtime value. A `.`-prefixed token that is a real
+  core word (`.R`) is handled by the receiver-decides rule below rather than the
+  object selector table, since object selectors live in a type's method table
+  rather than the signature table.
 - **Decisions on the remaining untyped words.** Each word still outside the
   typed core was ruled drop or defer. Dropped from the engine: `STRUCT` records
   (objects are the typed record story; `FIELD` stayed, now object-only) and the
@@ -912,6 +913,19 @@ Progress:
   `tctest` cases (`gen-new`, `gen-init`, `gen-get`, `gen-box`, `gen-annot`, and
   the `gen-mismatch`/`gen-arity`/`gen-noparam` rejects) and runtime lines in
   `tests/torture2.fth`.
+- **Field selectors no longer shadowed by same-named core words.** A field named
+  `.r` used to be unusable because the core `.R` (names are case-insensitive) was
+  preferred: the checker routed the token to the core signature, and in the engine
+  the selector's dispatch word shadowed `.R` outright. The rule is now
+  receiver-decides, on both sides. The checker treats a `.`-prefixed token as an
+  object selector when the top-of-stack receiver is an object (or `Self`) whose
+  type defines that selector (`ReceiverHasSelector`, a non-mutating peek), and
+  otherwise as the core word; so `.r` on a `(Two Int)` reads the field while `.R`
+  on two `Int`s formats. The engine's dispatch word records the word it shadowed
+  at creation (`TSelector.Shadowed`, captured by a `FindWord` before `AddWord`);
+  `OpDispatch` falls back to it when the receiver is not an object of a type that
+  defines the selector, instead of raising, so the core word still runs. Covered
+  by `tctest` (`sel-corename`) and a `HOLDER`/`.r` line in `tests/torture2.fth`.
 
 ### Incremental re-check of the accepted context (done)
 

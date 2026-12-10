@@ -1971,6 +1971,25 @@ begin
   Result := True;
 end;
 
+(* True when the current top of stack is a concrete object receiver (an object
+   type, or Self in a method body) whose type defines the selector. Used to let a
+   field or method selector win over a core word of the same name (for example a
+   field `.r` versus the core `.R`): the receiver decides. Non-mutating, so it
+   never forces a fresh element onto an empty stack. *)
+function ReceiverHasSelector(run: PEffect; const sel: ShortString): Boolean;
+var ns: TStackType; top: PTerm; id: Integer; eff: PEffect;
+begin
+  Result := False;
+  ns := NormStack(run^.Outp);
+  if Length(ns.Elems) = 0 then Exit;        (* no explicit receiver yet *)
+  top := Resolve(ns.Elems[High(ns.Elems)]);
+  if top^.Kind = tkSelf then id := CurSelfType
+  else if top^.Kind = tkObj then id := top^.ObjId
+  else Exit;
+  if (id < 0) or (id > High(TypeTable)) then Exit;
+  Result := FindMethod(id, sel, eff);
+end;
+
 (* Dispatch a selector call at a call site: the receiver is the top of stack and
    its concrete object type must be statically known (the compile-time vtable).
    Its method effect is instantiated and composed. A receiver whose type is not a
@@ -2523,11 +2542,12 @@ begin
       Inc(i);
     end
     else if (Length(toks[i]) >= 2) and (toks[i][1] = '.') and not IsRealLiteral(toks[i])
-            and (LookupSig(toks[i]) = nil) then
+            and (ReceiverHasSelector(run, toks[i]) or (LookupSig(toks[i]) = nil)) then
     begin
-      (* A `.`-prefixed token is an object selector unless it is a known core or
-         user word (e.g. `.R`); selectors live in a type's method table, never in
-         the signature table, so a non-nil LookupSig means a real word. *)
+      (* A `.`-prefixed token is an object selector either when the receiver on top
+         of the stack has a method of that name (so a field such as `.r` is not
+         shadowed by the core `.R`), or when it is not a known core or user word.
+         Selectors live in a type's method table, never in the signature table. *)
       if not ComposeSelector(run, toks[i], err) then Exit(False);
       Inc(i);
     end
